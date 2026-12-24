@@ -85,7 +85,12 @@ namespace WebUI {
     const int ESP_ERROR_FILE_CLOSE       = 7;
 
     Web_Server        web_server;
-    bool              Web_Server::_setupdone     = false;
+    static SemaphoreHandle_t httpServerMutex  = NULL;
+    static SemaphoreHandle_t socketServerMutex = NULL;
+    static TaskHandle_t      httpServerTaskHandle = NULL;
+    static bool              inHttpServerTask = false;
+    static bool              httpServerEndPending = false;
+    volatile bool     Web_Server::_setupdone     = false;
     uint16_t          Web_Server::_port          = 0;
     long              Web_Server::_id_connection = 0;
     UploadStatusType  Web_Server::_upload_status = UploadStatusType::NONE;
@@ -96,6 +101,19 @@ namespace WebUI {
     uint8_t           Web_Server::_nb_ip = 0;
     const int         MAX_AUTH_IP        = 10;
 #    endif
+
+    void lockSocketServer() {
+        if (socketServerMutex) {
+            xSemaphoreTakeRecursive(socketServerMutex, portMAX_DELAY);
+        }
+    }
+
+    void unlockSocketServer() {
+        if (socketServerMutex) {
+            xSemaphoreGiveRecursive(socketServerMutex);
+        }
+    }
+
     Web_Server::Web_Server() {}
     Web_Server::~Web_Server() { end(); }
 
@@ -103,10 +121,31 @@ namespace WebUI {
 
     bool Web_Server::begin() {
         bool no_error = true;
-        _setupdone    = false;
         if (http_enable->get() == 0) {
             return false;
         }
+        if (!httpServerMutex) {
+            httpServerMutex = xSemaphoreCreateRecursiveMutex();
+        }
+        if (!socketServerMutex) {
+            socketServerMutex = xSemaphoreCreateRecursiveMutex();
+        }
+        if (!httpServerMutex || !socketServerMutex) {
+            grbl_send(CLIENT_ALL, "[MSG:Cannot create web server locks]\r\n");
+            return false;
+        }
+        xSemaphoreTakeRecursive(httpServerMutex, portMAX_DELAY);
+        if (httpServerTaskHandle == xTaskGetCurrentTaskHandle() && httpServerEndPending && _webserver) {
+            httpServerEndPending = false;
+            _setupdone = true;
+            xSemaphoreGiveRecursive(httpServerMutex);
+            return true;
+        }
+        if (_webserver) {
+            xSemaphoreGiveRecursive(httpServerMutex);
+            return true;
+        }
+        _setupdone = false;
         _port = http_port->get();
 
         //create instance
@@ -118,12 +157,14 @@ namespace WebUI {
         //ask server to track these headers
         _webserver->collectHeaders(headerkeys, headerkeyssize);
 #    endif
+        xSemaphoreTakeRecursive(socketServerMutex, portMAX_DELAY);
         _socket_server = new WebSocketsServer(_port + 1);
         _socket_server->begin();
         _socket_server->onEvent(handle_Websocket_Event);
 
         //Websocket output
         Serial2Socket.attachWS(_socket_server);
+        xSemaphoreGiveRecursive(socketServerMutex);
 
         //events functions
         //_web_events->onConnect(handle_onevent_connect);
@@ -162,7 +203,7 @@ namespace WebUI {
 #    endif
 
 #    ifdef ENABLE_CAPTIVE_PORTAL
-        if (WiFi.getMode() == WIFI_AP) {
+        if (WiFi.getMode() == WIFI_AP || WiFi.getMode() == WIFI_AP_STA) {
             // if DNSServer is started with "*" for domain name, it will reply with
             // provided IP to all DNS request
             dnsServer.start(DNS_PORT, "*", WiFi.softAPIP());
@@ -207,10 +248,33 @@ namespace WebUI {
         }
 #    endif
         _setupdone = true;
+        if (!httpServerTaskHandle &&
+            xTaskCreatePinnedToCore(httpTask, "webServerTask", 8192, NULL, 2, &httpServerTaskHandle, SUPPORT_TASK_CORE) != pdPASS) {
+            httpServerTaskHandle = NULL;
+            grbl_send(CLIENT_ALL, "[MSG:Cannot start web server task]\r\n");
+            endInternal();
+            no_error = false;
+        }
+        xSemaphoreGiveRecursive(httpServerMutex);
         return no_error;
     }
 
     void Web_Server::end() {
+        if (httpServerTaskHandle == xTaskGetCurrentTaskHandle() && inHttpServerTask) {
+            _setupdone = false;
+            httpServerEndPending = true;
+            return;
+        }
+        if (httpServerMutex) {
+            xSemaphoreTakeRecursive(httpServerMutex, portMAX_DELAY);
+        }
+        endInternal();
+        if (httpServerMutex) {
+            xSemaphoreGiveRecursive(httpServerMutex);
+        }
+    }
+
+    void Web_Server::endInternal() {
         _setupdone = false;
 #    ifdef ENABLE_SSDP
         SSDP.end();
@@ -219,9 +283,16 @@ namespace WebUI {
         //remove mDNS
         mdns_service_remove("_http", "_tcp");
 #    endif
+        if (socketServerMutex) {
+            xSemaphoreTakeRecursive(socketServerMutex, portMAX_DELAY);
+        }
+        Serial2Socket.detachWS();
         if (_socket_server) {
             delete _socket_server;
             _socket_server = NULL;
+        }
+        if (socketServerMutex) {
+            xSemaphoreGiveRecursive(socketServerMutex);
         }
 
         if (_webserver) {
@@ -237,6 +308,25 @@ namespace WebUI {
         }
         _nb_ip = 0;
 #    endif
+    }
+
+    void Web_Server::httpTask(void* parameter) {
+        (void)parameter;
+        for (;;) {
+            xSemaphoreTakeRecursive(httpServerMutex, portMAX_DELAY);
+            bool server_started = _webserver != NULL;
+            if (_webserver) {
+                inHttpServerTask = true;
+                _webserver->handleClient();
+                inHttpServerTask = false;
+                if (httpServerEndPending) {
+                    httpServerEndPending = false;
+                    endInternal();
+                }
+            }
+            xSemaphoreGiveRecursive(httpServerMutex);
+            vTaskDelay((server_started ? 1 : 10) / portTICK_RATE_MS);
+        }
     }
 
     //Root of Webserver/////////////////////////////////////////////////////
@@ -343,7 +433,7 @@ namespace WebUI {
 
         if (page_not_found) {
 #    ifdef ENABLE_CAPTIVE_PORTAL
-            if (WiFi.getMode() == WIFI_AP) {
+            if (WiFi.getMode() == WIFI_AP || WiFi.getMode() == WIFI_AP_STA) {
                 String contentType = PAGE_CAPTIVE;
                 String stmp        = WiFi.softAPIP().toString();
                 //Web address = ip + port
@@ -891,19 +981,18 @@ namespace WebUI {
     }
 
     //push error code and message to websocket
-    void Web_Server::pushError(int code, const char* st, bool web_error, uint16_t timeout) {
-        if (_socket_server && st) {
-            String s = "ERROR:" + String(code) + ":";
-            s += st;
-            _socket_server->sendTXT(_id_connection, s);
-            if (web_error != 0 && _webserver && _webserver->client().available() > 0) {
-                _webserver->send(web_error, "text/xml", st);
+    void Web_Server::pushError(int code, const char* st, uint16_t http_status) {
+        if (st && socketServerMutex && xSemaphoreTakeRecursive(socketServerMutex, portMAX_DELAY) == pdTRUE) {
+            if (_socket_server) {
+                String s = "ERROR:" + String(code) + ":";
+                s += st;
+                _socket_server->sendTXT(_id_connection, s);
             }
-
-            uint32_t t = millis();
-            while (millis() - t < timeout) {
-                _socket_server->loop();
-                delay(10);
+            xSemaphoreGiveRecursive(socketServerMutex);
+        }
+        if (st) {
+            if (http_status != 0 && _webserver && _webserver->client().available() > 0) {
+                _webserver->send(http_status, "text/xml", st);
             }
         }
     }
@@ -1231,14 +1320,22 @@ namespace WebUI {
         uint64_t totalspace = 0;
         uint64_t usedspace  = 0;
         SDState  state      = get_sd_state(true);
-        if (state != SDState::Idle) {
+        bool     printing   = state == SDState::BusyPrinting;
+        if (state != SDState::Idle && !printing) {
             String status = "{\"status\":\"";
             status += state == SDState::NotPresent ? "No SD Card\"}" : "Busy\"}";
             _webserver->sendHeader("Cache-Control", "no-cache");
             _webserver->send(200, "application/json", status);
             return;
         }
-        set_sd_state(SDState::BusyParsing);
+        if (printing && _webserver->hasArg("action")) {
+            _webserver->sendHeader("Cache-Control", "no-cache");
+            _webserver->send(200, "application/json", "{\"status\":\"Busy\"}");
+            return;
+        }
+        if (!printing) {
+            set_sd_state(SDState::BusyParsing);
+        }
 
         //get current path
         if (_webserver->hasArg("path")) {
@@ -1330,8 +1427,10 @@ namespace WebUI {
             s += path;
             s += " does not exist on SD Card\"}";
             _webserver->send(200, "application/json", s);
-            SD.end();
-            set_sd_state(SDState::Idle);
+            if (!printing) {
+                SD.end();
+                set_sd_state(SDState::Idle);
+            }
             return;
         }
         if (list_files) {
@@ -1408,14 +1507,20 @@ namespace WebUI {
         jsonfile += "}";
         _webserver->sendHeader("Cache-Control", "no-cache");
         _webserver->send(200, "application/json", jsonfile);
-        set_sd_state(SDState::Idle);
-        SD.end();
+        if (!printing) {
+            set_sd_state(SDState::Idle);
+            SD.end();
+        }
     }
 
     //SD File upload with direct access to SD///////////////////////////////
     void Web_Server::SDFile_direct_upload() {
         static String filename;
+        static String uploadTempFilename;
+        static String uploadBackupFilename;
         static File   sdUploadFile;
+        static bool   uploadOwnsSD = false;
+        static bool   uploadActive = false;
         //this is only for admin and user
         if (is_authenticated() == AuthenticationLevel::LEVEL_GUEST) {
             _upload_status = UploadStatusType::FAILED;
@@ -1430,26 +1535,42 @@ namespace WebUI {
                 if (upload.status == UPLOAD_FILE_START) {
                     _upload_status = UploadStatusType::ONGOING;
                     filename       = upload.filename;
+                    uploadTempFilename = "";
+                    uploadBackupFilename = "";
+                    uploadOwnsSD = false;
+                    uploadActive = false;
                     //on SD need to add / if not present
                     if (filename[0] != '/') {
-                        filename = "/" + upload.filename;
+                        String path = "/";
+                        if (_webserver->hasArg("path")) {
+                            path += _webserver->arg("path");
+                            if (!path.endsWith("/")) {
+                                path += "/";
+                            }
+                        }
+                        filename = path + upload.filename;
                     }
-                    //check if SD Card is available
-                    if (get_sd_state(true) != SDState::Idle) {
+                    SDState state = get_sd_state(true);
+                    if ((state != SDState::Idle && state != SDState::BusyPrinting) ||
+                        sd_is_current_file(filename.c_str()) ||
+                        (state == SDState::BusyPrinting && SD.exists(filename))) {
                         _upload_status = UploadStatusType::FAILED;
                         grbl_send(CLIENT_ALL, "[MSG:Upload cancelled]\r\n");
                         pushError(ESP_ERROR_UPLOAD_CANCELLED, "Upload cancelled");
 
                     } else {
-                        set_sd_state(SDState::BusyUploading);
-                        //delete file on SD Card if already present
-                        if (SD.exists(filename)) {
-                            SD.remove(filename);
+                        uploadOwnsSD = state == SDState::Idle;
+                        if (uploadOwnsSD) {
+                            set_sd_state(SDState::BusyUploading);
                         }
+                        sd_upload_active = true;
+                        uploadActive = true;
                         String sizeargname = upload.filename + "S";
                         if (_webserver->hasArg(sizeargname)) {
                             uint32_t filesize  = _webserver->arg(sizeargname).toInt();
-                            uint64_t freespace = SD.totalBytes() - SD.usedBytes();
+                            uint64_t totalspace = SD.totalBytes();
+                            uint64_t usedspace  = SD.usedBytes();
+                            uint64_t freespace = totalspace > usedspace ? totalspace - usedspace : 0;
                             if (filesize > freespace) {
                                 _upload_status = UploadStatusType::FAILED;
                                 grbl_send(CLIENT_ALL, "[MSG:Upload error]\r\n");
@@ -1457,8 +1578,26 @@ namespace WebUI {
                             }
                         }
                         if (_upload_status != UploadStatusType::FAILED) {
+                            int lastSlash = filename.lastIndexOf('/');
+                            String parent = filename.substring(0, lastSlash + 1);
+                            for (uint8_t attempt = 0; attempt < 4; attempt++) {
+                                String token = String(millis() + attempt, HEX);
+                                uploadTempFilename = parent + ".mks-upload-" + token + ".tmp";
+                                uploadBackupFilename = parent + ".mks-backup-" + token + ".tmp";
+                                if (!SD.exists(uploadTempFilename) && !SD.exists(uploadBackupFilename)) {
+                                    break;
+                                }
+                                uploadTempFilename = "";
+                                uploadBackupFilename = "";
+                            }
+                            if (uploadTempFilename.length() == 0) {
+                                _upload_status = UploadStatusType::FAILED;
+                                pushError(ESP_ERROR_FILE_CREATION, "Cannot reserve temporary upload file");
+                            }
+                        }
+                        if (_upload_status != UploadStatusType::FAILED) {
                             //Create file for writing
-                            sdUploadFile = SD.open(filename, FILE_WRITE);
+                            sdUploadFile = SD.open(uploadTempFilename, FILE_WRITE);
                             //check if creation succeed
                             if (!sdUploadFile) {
                                 //if creation failed
@@ -1466,17 +1605,13 @@ namespace WebUI {
                                 grbl_send(CLIENT_ALL, "[MSG:Upload failed]\r\n");
                                 pushError(ESP_ERROR_FILE_CREATION, "File creation failed");
                             }
-                            //if creation succeed set flag UploadStatusType::ONGOING
-                            else {
-                                _upload_status = UploadStatusType::ONGOING;
-                            }
                         }
                     }
                     //Upload write
                     //**************
                 } else if (upload.status == UPLOAD_FILE_WRITE) {
                     vTaskDelay(1 / portTICK_RATE_MS);
-                    if (sdUploadFile && (_upload_status == UploadStatusType::ONGOING) && (get_sd_state(false) == SDState::BusyUploading)) {
+                    if (sdUploadFile && uploadActive && (_upload_status == UploadStatusType::ONGOING)) {
                         //no error write post data
                         if (upload.currentSize != sdUploadFile.write(upload.buf, upload.currentSize)) {
                             _upload_status = UploadStatusType::FAILED;
@@ -1498,13 +1633,19 @@ namespace WebUI {
                         String sizeargname = upload.filename + "S";
                         if (_webserver->hasArg(sizeargname)) {
                             uint32_t filesize = 0;
-                            sdUploadFile      = SD.open(filename, FILE_READ);
-                            filesize          = sdUploadFile.size();
-                            sdUploadFile.close();
-                            if (_webserver->arg(sizeargname) != String(filesize)) {
+                            sdUploadFile = SD.open(uploadTempFilename, FILE_READ);
+                            if (!sdUploadFile) {
                                 _upload_status = UploadStatusType::FAILED;
-                                pushError(ESP_ERROR_UPLOAD, "File upload mismatch");
+                                pushError(ESP_ERROR_UPLOAD, "Cannot verify uploaded file");
                                 grbl_send(CLIENT_ALL, "[MSG:Upload failed]\r\n");
+                            } else {
+                                filesize = sdUploadFile.size();
+                                sdUploadFile.close();
+                                if (_webserver->arg(sizeargname) != String(filesize)) {
+                                    _upload_status = UploadStatusType::FAILED;
+                                    pushError(ESP_ERROR_UPLOAD, "File upload mismatch");
+                                    grbl_send(CLIENT_ALL, "[MSG:Upload failed]\r\n");
+                                }
                             }
                         }
                     } else {
@@ -1513,8 +1654,36 @@ namespace WebUI {
                         pushError(ESP_ERROR_FILE_CLOSE, "File close failed");
                     }
                     if (_upload_status == UploadStatusType::ONGOING) {
-                        _upload_status = UploadStatusType::SUCCESSFUL;
-                        set_sd_state(SDState::Idle);
+                        bool backupCreated = false;
+                        if (SD.exists(filename)) {
+                            if (SD.rename(filename, uploadBackupFilename)) {
+                                backupCreated = true;
+                            } else {
+                                _upload_status = UploadStatusType::FAILED;
+                                pushError(ESP_ERROR_UPLOAD, "Cannot preserve existing target file");
+                            }
+                        }
+                        if (_upload_status == UploadStatusType::ONGOING &&
+                            !SD.rename(uploadTempFilename, filename)) {
+                            _upload_status = UploadStatusType::FAILED;
+                            pushError(ESP_ERROR_UPLOAD, "Cannot install uploaded file");
+                            if (backupCreated && !SD.rename(uploadBackupFilename, filename)) {
+                                grbl_send(CLIENT_ALL, "[MSG:Original file preserved in backup]\r\n");
+                            }
+                        } else if (_upload_status == UploadStatusType::ONGOING) {
+                            if (backupCreated && !SD.remove(uploadBackupFilename)) {
+                                grbl_send(CLIENT_ALL, "[MSG:Upload complete; old backup could not be removed]\r\n");
+                            }
+                            _upload_status = UploadStatusType::SUCCESSFUL;
+                        }
+                        if (_upload_status == UploadStatusType::SUCCESSFUL) {
+                            if (uploadOwnsSD) {
+                                set_sd_state(SDState::Idle);
+                            }
+                            sd_upload_active = false;
+                            uploadActive = false;
+                            uploadOwnsSD = false;
+                        }
                     } else {
                         _upload_status = UploadStatusType::FAILED;
                         pushError(ESP_ERROR_UPLOAD, "Upload error");
@@ -1522,13 +1691,12 @@ namespace WebUI {
 
                 } else {  //Upload cancelled
                     _upload_status = UploadStatusType::FAILED;
-                    set_sd_state(SDState::Idle);
                     grbl_send(CLIENT_ALL, "[MSG:Upload failed]\r\n");
                     if (sdUploadFile) {
                         sdUploadFile.close();
                     }
-                    SD.end();
-                    return;
+                    uploadActive = false;
+                    sd_upload_active = false;
                 }
             }
         }
@@ -1537,10 +1705,18 @@ namespace WebUI {
             if (sdUploadFile) {
                 sdUploadFile.close();
             }
-            if (SD.exists(filename)) {
-                SD.remove(filename);
+            if (uploadTempFilename.length() > 0 && SD.exists(uploadTempFilename) &&
+                !SD.remove(uploadTempFilename)) {
+                grbl_send(CLIENT_ALL, "[MSG:Cannot remove incomplete upload]\r\n");
             }
-            set_sd_state(SDState::Idle);
+            if (uploadOwnsSD) {
+                set_sd_state(SDState::Idle);
+            }
+            uploadOwnsSD = false;
+            if (uploadActive) {
+                sd_upload_active = false;
+                uploadActive = false;
+            }
         }
         COMMANDS::wait(0);
     }
@@ -1550,21 +1726,21 @@ namespace WebUI {
         static uint32_t timeout = millis();
         COMMANDS::wait(0);
 #    ifdef ENABLE_CAPTIVE_PORTAL
-        if (WiFi.getMode() == WIFI_AP) {
+        if (WiFi.getMode() == WIFI_AP || WiFi.getMode() == WIFI_AP_STA) {
             dnsServer.processNextRequest();
         }
 #    endif
-        if (_webserver) {
-            _webserver->handleClient();
-        }
-        if (_socket_server && _setupdone) {
-            _socket_server->loop();
-        }
-        if ((millis() - timeout) > 10000 && _socket_server) {
-            String s = "PING:";
-            s += String(_id_connection);
-            _socket_server->broadcastTXT(s);
-            timeout = millis();
+        if (socketServerMutex && xSemaphoreTakeRecursive(socketServerMutex, portMAX_DELAY) == pdTRUE) {
+            if (_socket_server && _setupdone) {
+                _socket_server->loop();
+                if ((millis() - timeout) > 10000) {
+                    String s = "PING:";
+                    s += String(_id_connection);
+                    _socket_server->broadcastTXT(s);
+                    timeout = millis();
+                }
+            }
+            xSemaphoreGiveRecursive(socketServerMutex);
         }
     }
 

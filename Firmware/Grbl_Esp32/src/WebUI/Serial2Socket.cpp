@@ -29,6 +29,7 @@
 
 namespace WebUI {
     Serial_2_Socket Serial2Socket;
+    static portMUX_TYPE socket_rx_mux = portMUX_INITIALIZER_UNLOCKED;
 
     Serial_2_Socket::Serial_2_Socket() {
         _web_socket   = NULL;
@@ -38,46 +39,68 @@ namespace WebUI {
     }
 
     void Serial_2_Socket::begin(long speed) {
+        lockSocketServer();
+        portENTER_CRITICAL(&socket_rx_mux);
         _TXbufferSize = 0;
         _RXbufferSize = 0;
         _RXbufferpos  = 0;
+        portEXIT_CRITICAL(&socket_rx_mux);
+        unlockSocketServer();
     }
 
     void Serial_2_Socket::end() {
+        lockSocketServer();
+        portENTER_CRITICAL(&socket_rx_mux);
         _TXbufferSize = 0;
         _RXbufferSize = 0;
         _RXbufferpos  = 0;
+        portEXIT_CRITICAL(&socket_rx_mux);
+        unlockSocketServer();
     }
 
     long Serial_2_Socket::baudRate() { return 0; }
 
     bool Serial_2_Socket::attachWS(WebSocketsServer* web_socket) {
+        lockSocketServer();
         if (web_socket) {
             _web_socket   = web_socket;
             _TXbufferSize = 0;
+            unlockSocketServer();
             return true;
         }
+        unlockSocketServer();
         return false;
     }
 
     bool Serial_2_Socket::detachWS() {
+        lockSocketServer();
         _web_socket = NULL;
+        unlockSocketServer();
         return true;
     }
 
     Serial_2_Socket::operator bool() const { return true; }
 
-    int Serial_2_Socket::available() { return _RXbufferSize; }
+    int Serial_2_Socket::available() {
+        portENTER_CRITICAL(&socket_rx_mux);
+        int size = _RXbufferSize;
+        portEXIT_CRITICAL(&socket_rx_mux);
+        return size;
+    }
 
     size_t Serial_2_Socket::write(uint8_t c) {
+        lockSocketServer();
         if (!_web_socket) {
+            unlockSocketServer();
             return 0;
         }
         write(&c, 1);
+        unlockSocketServer();
         return 1;
     }
 
     size_t Serial_2_Socket::write(const uint8_t* buffer, size_t size) {
+        lockSocketServer();
         if ((buffer == NULL) || (!_web_socket)) {
             if (buffer == NULL) {
                 log_i("[SOCKET]No buffer");
@@ -85,6 +108,7 @@ namespace WebUI {
             if (!_web_socket) {
                 log_i("[SOCKET]No socket");
             }
+            unlockSocketServer();
             return 0;
         }
 
@@ -106,23 +130,27 @@ namespace WebUI {
         log_i("[SOCKET]buffer size %d", _TXbufferSize);
         handle_flush();
 #    endif
+        unlockSocketServer();
         return size;
     }
 
     int Serial_2_Socket::peek(void) {
+        portENTER_CRITICAL(&socket_rx_mux);
+        int value = -1;
         if (_RXbufferSize > 0) {
-            return _RXbuffer[_RXbufferpos];
-        } else {
-            return -1;
+            value = _RXbuffer[_RXbufferpos];
         }
+        portEXIT_CRITICAL(&socket_rx_mux);
+        return value;
     }
 
     bool Serial_2_Socket::push(const char* data) {
 #    if defined(ENABLE_SERIAL2SOCKET_IN)
         int data_size = strlen(data);
+        portENTER_CRITICAL(&socket_rx_mux);
         if ((data_size + _RXbufferSize) <= RXBUFFERSIZE) {
             int current = _RXbufferpos + _RXbufferSize;
-            if (current > RXBUFFERSIZE) {
+            if (current >= RXBUFFERSIZE) {
                 current = current - RXBUFFERSIZE;
             }
 
@@ -135,8 +163,10 @@ namespace WebUI {
             }
 
             _RXbufferSize += strlen(data);
+            portEXIT_CRITICAL(&socket_rx_mux);
             return true;
         }
+        portEXIT_CRITICAL(&socket_rx_mux);
         return false;
 #    else
         return true;
@@ -144,28 +174,32 @@ namespace WebUI {
     }
 
     int Serial_2_Socket::read(void) {
+        portENTER_CRITICAL(&socket_rx_mux);
+        int value = -1;
         if (_RXbufferSize > 0) {
-            int v = _RXbuffer[_RXbufferpos];
+            value = _RXbuffer[_RXbufferpos];
             _RXbufferpos++;
 
             if (_RXbufferpos > (RXBUFFERSIZE - 1)) {
                 _RXbufferpos = 0;
             }
             _RXbufferSize--;
-            return v;
-        } else {
-            return -1;
         }
+        portEXIT_CRITICAL(&socket_rx_mux);
+        return value;
     }
 
     void Serial_2_Socket::handle_flush() {
+        lockSocketServer();
         if (_TXbufferSize > 0 && ((_TXbufferSize >= TXBUFFERSIZE) || ((millis() - _lastflush) > FLUSHTIMEOUT))) {
             log_i("[SOCKET]need flush, buffer size %d", _TXbufferSize);
             flush();
         }
+        unlockSocketServer();
     }
     void Serial_2_Socket::flush(void) {
-        if (_TXbufferSize > 0) {
+        lockSocketServer();
+        if (_web_socket && _TXbufferSize > 0) {
             log_i("[SOCKET]flush data, buffer size %d", _TXbufferSize);
             _web_socket->broadcastBIN(_TXbuffer, _TXbufferSize);
 
@@ -175,6 +209,7 @@ namespace WebUI {
             //reset buffer
             _TXbufferSize = 0;
         }
+        unlockSocketServer();
     }
 
     Serial_2_Socket::~Serial_2_Socket() {

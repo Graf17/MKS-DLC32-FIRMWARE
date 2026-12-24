@@ -43,7 +43,6 @@ typedef enum {
 }FRAME_STATUS;
 
 
-#define FRAME_BUFF_SIZE             64
 #define FRAME_READ_FILE_BUFF        1024    // 读取1K数据
 
 typedef struct {
@@ -53,26 +52,10 @@ typedef struct {
     float           y_max;
     float           x_min;
     float           y_min;
-    float           x_temp;
-    float           y_temp;
-
-    // make sure is have g0 g1 g91
-    bool            have_g0;
-    bool            have_g1;
-    bool            have_G91;
-
-    // 
-    uint32_t        safe_count;
-    char            *x_or_y;
-
-    char            x_value[10];
-    char            y_value[10];
     uint8_t         cancle_enable;
 
     bool            is_finsh_run;                  // 检测是否巡边完成
     bool            is_begin_run;                  // 开始检测
-    bool            is_read_file = false;          // 判断是否开始读文件巡边
-    bool            is_use_lb = false;             // 
     bool            out;
 
     // 用于记录文件信息
@@ -95,6 +78,5 @@ void mks_frame_init(void);
 bool mks_get_frame_status(void);
 void frame_finsh_popup(void);
 void frame_run(void);
-void lb_polocte_cmd(char *str);
 void frame_run(bool is_lb);
 #endif

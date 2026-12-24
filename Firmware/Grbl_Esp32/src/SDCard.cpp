@@ -25,6 +25,7 @@
 
 File                       myFile;
 bool                       SD_ready_next = false;  // Grbl has processed a line and is waiting for another
+volatile bool              sd_upload_active = false;
 uint8_t                    SD_client     = CLIENT_SERIAL;
 // uint8_t                    SD_client     = CLIENT_SD;
 WebUI::AuthenticationLevel SD_auth_level = WebUI::AuthenticationLevel::LEVEL_GUEST;
@@ -166,7 +167,9 @@ boolean closeFile() {
     SD_ready_next          = false;
     sd_current_line_number = 0;
     myFile.close();
-    SD.end();
+    if (!sd_upload_active) {
+        SD.end();
+    }
     return true;
 }
 
@@ -256,6 +259,10 @@ SDState get_sd_state(bool refresh) {
         }
     }
 
+    if (sd_upload_active) {
+        return sd_state == SDState::Idle ? SDState::BusyUploading : sd_state;
+    }
+
     //if busy doing something return state
     if (!((sd_state == SDState::NotPresent) || (sd_state == SDState::Idle))) {
         return sd_state;
@@ -316,6 +323,37 @@ void sd_get_current_filename(char* name) {
         name[0] = 0;
     }
 }
+
+static String normalize_sd_path(String path) {
+    path.replace('\\', '/');
+    while (path.indexOf("//") >= 0) {
+        path.replace("//", "/");
+    }
+    if (path.startsWith("/sd/")) {
+        path = path.substring(3);
+    } else if (path == "/sd") {
+        path = "/";
+    }
+    if (!path.startsWith("/")) {
+        path = "/" + path;
+    }
+    path.toLowerCase();
+    return path;
+}
+
+bool sd_is_current_file(const char* path) {
+    if (!myFile || !path) {
+        return false;
+    }
+    String current_path = normalize_sd_path(myFile.name());
+    String target_path  = normalize_sd_path(path);
+    if (current_path == target_path) {
+        return true;
+    }
+    return current_path.lastIndexOf('/') == 0 &&
+           current_path.substring(1) == target_path.substring(target_path.lastIndexOf('/') + 1);
+}
+
 
 bool sd_file_check(const char* path) {
 

@@ -55,12 +55,14 @@ namespace WebUI {
         ~Web_Server();
 
     private:
-        static bool                _setupdone;
+        static volatile bool       _setupdone;
         static WebServer*          _webserver;
         static long                _id_connection;
         static WebSocketsServer*   _socket_server;
         static uint16_t            _port;
         static UploadStatusType    _upload_status;
+        static void                httpTask(void* parameter);
+        static void                endInternal();
         static String              getContentType(String filename);
         static String              get_Splited_Value(String data, char separator, int index);
         static AuthenticationLevel is_authenticated();
@@ -87,7 +89,7 @@ namespace WebUI {
         static void handleFileList();
         static void handleUpdate();
         static void WebUpdateUpload();
-        static void pushError(int code, const char* st, bool web_error = 500, uint16_t timeout = 1000);
+        static void                pushError(int code, const char* st, uint16_t http_status = 500);
         static void cancelUpload();
 #ifdef ENABLE_SD_CARD
         static void handle_direct_SDFileList();
@@ -97,4 +99,6 @@ namespace WebUI {
     };
 
     extern Web_Server web_server;
+    void lockSocketServer();
+    void unlockSocketServer();
 }

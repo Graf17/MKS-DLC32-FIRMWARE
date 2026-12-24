@@ -106,6 +106,7 @@ namespace WebUI {
         static void        handle();
         static void        reset_settings();
         static bool        Is_WiFi_on();
+        static bool        IsStaRetryActive();
 
         static void        mks_setup();
         static bool        mks_StartSTA();

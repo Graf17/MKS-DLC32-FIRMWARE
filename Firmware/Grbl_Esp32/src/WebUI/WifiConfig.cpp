@@ -36,6 +36,13 @@ namespace WebUI {
 
     String WiFiConfig::_hostname          = "";
     bool   WiFiConfig::_events_registered = false;
+    static bool     staFallbackRetryEnabled = false;
+    static bool     staFallbackAttemptActive = false;
+    static uint32_t staFallbackRetryAt = 0;
+    static uint32_t staFallbackAttemptStartedAt = 0;
+
+    static const uint32_t STA_RETRY_INTERVAL_MS = 60000;
+    static const uint32_t STA_RETRY_TIMEOUT_MS = 20000;
 
     WiFiConfig::WiFiConfig() {}
 
@@ -241,23 +248,8 @@ namespace WebUI {
     bool WiFiConfig::mks_ConnectSTA2AP() {
         uint8_t     count  = 0;
         wl_status_t status = WiFi.status();
-        while (status != WL_CONNECTED && count < 40) {
-            switch (status) {
-                case WL_NO_SSID_AVAIL:
-                    return status == WL_CONNECTED;
-                break;
-                case WL_CONNECT_FAILED:
-
-                break;
-                case WL_CONNECTED:
-
-                break;
-                default:
-
-                break;
-            }
-            // COMMANDS::wait(500);
-            delay(500);
+        while (status != WL_CONNECTED && count < WIFI_COUNT) {
+            delay(WIFI_DELAY_WAIT);
             count++;
             status = WiFi.status();
         }
@@ -307,6 +299,8 @@ namespace WebUI {
      */
 
     bool WiFiConfig::StartSTA() {
+        staFallbackRetryEnabled = false;
+        staFallbackAttemptActive = false;
         //stop active service
         wifi_services.end();
         //Sanity check
@@ -337,20 +331,21 @@ namespace WebUI {
             IPAddress ip(IP), mask(MK), gateway(GW);
             WiFi.config(ip, gateway, mask);
         }
-        if (WiFi.begin(SSID.c_str(), (password.length() > 0) ? password.c_str() : NULL)) {
-            grbl_send(CLIENT_ALL, "\n[MSG:Client Started]\r\n");
-            grbl_sendf(CLIENT_ALL, "[MSG:Connecting %s]\r\n", SSID.c_str());
-            memset(mks_wifi.wifi_name_connect, 0, sizeof(mks_wifi.wifi_name_connect));
-            memcpy(mks_wifi.wifi_name_connect, SSID.c_str(), sizeof(mks_wifi.wifi_name_connect));
-            return ConnectSTA2AP();
+        if (WiFi.begin(SSID.c_str(), (password.length() > 0) ? password.c_str() : NULL) == WL_CONNECT_FAILED) {
+            grbl_send(CLIENT_ALL, "[MSG:Client start reported connection failure]\r\n");
         } else {
-            grbl_send(CLIENT_ALL, "[MSG:Starting client failed]\r\n");
-            return false;
+            grbl_send(CLIENT_ALL, "\n[MSG:Client Started]\r\n");
         }
+        grbl_sendf(CLIENT_ALL, "[MSG:Connecting %s]\r\n", SSID.c_str());
+        memset(mks_wifi.wifi_name_connect, 0, sizeof(mks_wifi.wifi_name_connect));
+        memcpy(mks_wifi.wifi_name_connect, SSID.c_str(), sizeof(mks_wifi.wifi_name_connect));
+        return ConnectSTA2AP();
     }
 
 
     bool WiFiConfig::mks_StartSTA() {
+        staFallbackRetryEnabled = false;
+        staFallbackAttemptActive = false;
         //stop active service
         wifi_services.end();
         //Sanity check
@@ -382,12 +377,10 @@ namespace WebUI {
             IPAddress ip(IP), mask(MK), gateway(GW);
             WiFi.config(ip, gateway, mask);
         }
-        if (WiFi.begin(SSID.c_str(), (password.length() > 0) ? password.c_str() : NULL)) {
-            return mks_ConnectSTA2AP();
-        } else {
-            grbl_send(CLIENT_ALL, "[MSG:Starting client failed]\r\n");
-            return false;
+        if (WiFi.begin(SSID.c_str(), (password.length() > 0) ? password.c_str() : NULL) == WL_CONNECT_FAILED) {
+            grbl_send(CLIENT_ALL, "[MSG:Client start reported connection failure]\r\n");
         }
+        return mks_ConnectSTA2AP();
     }
 
 
@@ -441,6 +434,8 @@ namespace WebUI {
      * Stop WiFi
      */
     void WiFiConfig::StopWiFi() {
+        staFallbackRetryEnabled = false;
+        staFallbackAttemptActive = false;
         //Sanity check
         if ((WiFi.getMode() == WIFI_STA) || (WiFi.getMode() == WIFI_AP_STA)) {
             WiFi.disconnect(true);
@@ -457,6 +452,8 @@ namespace WebUI {
 
 
     void WiFiConfig::mks_setup() {
+        staFallbackRetryEnabled = false;
+        staFallbackAttemptActive = false;
         //stop active services
         wifi_services.end();
 
@@ -476,10 +473,13 @@ namespace WebUI {
             wifi_services.begin();
         } else if (wifiMode == ESP_WIFI_STA) {
             if (!mks_StartSTA()) {
+                grbl_sendf(CLIENT_ALL, "[MSG:Cannot connect to %s]\r\n", wifi_sta_ssid->get());
                 #if defined(ENABLE_WIFI)
                     mks_wifi.wifi_scanf_status = wifi_scanf_fail;
                 #endif
                 StartAP();
+                staFallbackRetryEnabled = true;
+                staFallbackRetryAt = millis() + STA_RETRY_INTERVAL_MS;
             }
             //start services
             wifi_services.begin();
@@ -492,6 +492,8 @@ namespace WebUI {
      * begin WiFi setup
      */
     void WiFiConfig::begin() {
+        staFallbackRetryEnabled = false;
+        staFallbackAttemptActive = false;
         //stop active services
         wifi_services.end();
 
@@ -517,6 +519,8 @@ namespace WebUI {
                     mks_wifi.wifi_scanf_status = wifi_scanf_fail;
                 #endif
                 StartAP();
+                staFallbackRetryEnabled = true;
+                staFallbackRetryAt = millis() + STA_RETRY_INTERVAL_MS;
             }
             //start services
             wifi_services.begin();
@@ -547,6 +551,7 @@ namespace WebUI {
         grbl_send(CLIENT_ALL, "[MSG:WiFi reset done]\r\n");
     }
     bool WiFiConfig::Is_WiFi_on() { return !(WiFi.getMode() == WIFI_MODE_NULL); }
+    bool WiFiConfig::IsStaRetryActive() { return staFallbackRetryEnabled; }
 
     /**
      * Handle not critical actions that must be done in sync environement
@@ -554,6 +559,54 @@ namespace WebUI {
     void WiFiConfig::handle() {
         //Services
         COMMANDS::wait(0);
+        if (staFallbackRetryEnabled) {
+            uint32_t now = millis();
+            if (WiFi.status() == WL_CONNECTED) {
+                if (staFallbackAttemptActive) {
+                    grbl_send(CLIENT_ALL, "[MSG:STA reconnected while AP remains available]\r\n");
+                    staFallbackAttemptActive = false;
+                    staFallbackRetryAt = now + STA_RETRY_INTERVAL_MS;
+                }
+            } else if (staFallbackAttemptActive) {
+                if (now - staFallbackAttemptStartedAt >= STA_RETRY_TIMEOUT_MS) {
+                    if (!WiFi.mode(WIFI_AP)) {
+                        grbl_send(CLIENT_ALL, "[MSG:STA retry cleanup failed; AP mode may be degraded]\r\n");
+                    }
+                    staFallbackAttemptActive = false;
+                    staFallbackRetryAt = staFallbackAttemptStartedAt + STA_RETRY_INTERVAL_MS;
+                    mks_grbl.wifi_connect_status = false;
+                    grbl_send(CLIENT_ALL, "[MSG:STA retry timed out; AP remains active]\r\n");
+                }
+            } else if (static_cast<int32_t>(now - staFallbackRetryAt) >= 0) {
+                String SSID = wifi_sta_ssid->get();
+                if (SSID.length() == 0) {
+                    SSID = DEFAULT_STA_SSID;
+                }
+                String password = wifi_sta_password->get();
+                if (WiFi.mode(WIFI_AP_STA)) {
+                    String hostname = wifi_hostname->get();
+                    WiFi.setHostname(hostname.c_str());
+                    int8_t IP_mode = wifi_sta_mode->get();
+                    if (IP_mode != DHCP_MODE) {
+                        IPAddress ip(wifi_sta_ip->get());
+                        IPAddress gateway(wifi_sta_gateway->get());
+                        IPAddress mask(wifi_sta_netmask->get());
+                        WiFi.config(ip, gateway, mask);
+                    }
+                    wl_status_t status = WiFi.begin(SSID.c_str(), password.length() > 0 ? password.c_str() : NULL);
+                    if (status == WL_CONNECT_FAILED) {
+                        grbl_send(CLIENT_ALL, "[MSG:STA retry start failed]\r\n");
+                    } else {
+                        grbl_sendf(CLIENT_ALL, "[MSG:Retrying STA connection to %s]\r\n", SSID.c_str());
+                    }
+                    staFallbackAttemptActive = true;
+                    staFallbackAttemptStartedAt = now;
+                } else {
+                    staFallbackRetryAt = now + STA_RETRY_INTERVAL_MS;
+                    grbl_send(CLIENT_ALL, "[MSG:Could not start STA retry; AP remains active]\r\n");
+                }
+            }
+        }
         wifi_services.handle();
     }
 

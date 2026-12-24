@@ -33,8 +33,10 @@ enum class SDState : uint8_t {
 };
 
 extern bool                       SD_ready_next;  // Grbl has processed a line and is waiting for another
+extern File                       myFile;
 extern uint8_t                    SD_client;
 extern WebUI::AuthenticationLevel SD_auth_level;
+extern volatile bool              sd_upload_active;
 
 // mks fix
 extern uint32_t                   sd_current_line_number;
@@ -51,6 +53,7 @@ void     readFile(fs::FS& fs, const char* path);
 float    sd_report_perc_complete();
 uint32_t sd_get_current_line_number();
 void     sd_get_current_filename(char* name);
+bool     sd_is_current_file(const char* path);
 
 
 // mks fix

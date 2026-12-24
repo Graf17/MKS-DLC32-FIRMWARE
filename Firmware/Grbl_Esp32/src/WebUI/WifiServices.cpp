@@ -26,6 +26,7 @@
 #    include <FS.h>
 #    include <SPIFFS.h>
 #    include "WifiServices.h"
+#    include "WifiConfig.h"
 #    ifdef ENABLE_MDNS
 #        include <ESPmDNS.h>
 #    endif
@@ -148,7 +149,7 @@ namespace WebUI {
     void WiFiServices::handle() {
         COMMANDS::wait(0);
         //to avoid mixed mode due to scan network
-        if (WiFi.getMode() == WIFI_AP_STA) {
+        if (WiFi.getMode() == WIFI_AP_STA && !WiFiConfig::IsStaRetryActive()) {
             // In principle it should be sufficient to check for != WIFI_SCAN_RUNNING,
             // but that does not work well.  Doing so makes scans in AP mode unreliable.
             // Sometimes the first try works, but subsequent scans fail.
