@@ -1,5 +1,8 @@
 # MKS-DLC32-FIRMWARE
-The source code of MKS DLC32.
+
+Firmware source for the MKS DLC32 laser controller.
+
+## Current features
 
 When configured in station (STA) mode, the firmware waits up to 20 seconds
 for WiFi to connect at startup. If the connection fails, it starts its access
@@ -13,37 +16,70 @@ task. Uploads are staged in a temporary file and replace an existing target
 only after the transfer completes; while a job is running, uploads must use a
 new filename. The currently processed file cannot be replaced.
 
-The frame preview uses `F3000` for its contour. It uses `Bounds` metadata when
-available; otherwise it calculates bounds from absolute `G0`/`G1` moves in
-millimeters or inches. Without metadata, relative moves, arcs, or unsupported
-coordinate changes cause the preview to stop instead of moving on uncertain
-bounds. The preview sends `M3 S5`, a nonzero low-power command, so the laser
-output may be active during the frame motion. Framing repeats until the user
-confirms starting the job or cancels; a decision made during a frame takes
-effect after that frame completes.
+### Frame preview
 
-The Web-UI includes a German language option with persistent selection and
-mobile-friendly language buttons. Its small maintained patch is in
-`Firmware/embedded/german-ui-patch.js`; run
-`python3 Firmware/embedded/apply_webui_patch.py` after replacing the bundled
-ESP3D page, and use `--check` to verify the generated `index.html.gz`.
-Run the browser smoke test with
-`python3 -m unittest Firmware/embedded/tests/test_mock_webui.py`; it uses
-Chromium and a mock controller identification reply.
+- The frame contour uses `F3000` (3000 mm/min).
+- Bounds come from `Bounds` metadata when available. Otherwise, the firmware
+  calculates them from absolute `G0`/`G1` moves in millimeters or inches.
+- If bounds cannot be determined safely (for example, relative moves or arcs
+  without metadata), the preview stops rather than moving on guessed bounds.
+- Framing repeats until the user confirms starting the job or cancels. A
+  decision made during a frame takes effect after that outline completes.
+- The preview sends `M3 S5`. This is a nonzero, low-power command; the laser
+  output may still be active during framing. Keep the laser module disconnected
+  for initial motion tests.
 
-## Environment construction:
+### Web UI
 
-- vscode
+- German is available in the language selector. The selection is saved in the
+  browser, and the language buttons adapt to narrow screens.
+- SD uploads are staged and only replace an existing target after the upload
+  completes. During a running job, use a new filename; the active file cannot
+  be replaced.
+- HTTP requests run in a separate FreeRTOS task so Web-UI uploads do not block
+  controller command processing.
 
-- platformIO
+### Wi-Fi
 
-PlatformIOc needs to be installed on vscode.
+In station (STA) mode, the firmware waits up to 20 seconds for Wi-Fi at
+startup. If it cannot connect, it starts its access point and retries the
+saved STA connection every 60 seconds. Each retry is limited to 20 seconds;
+the access point stays available during retries and after STA reconnects.
 
-Open Firmware with vscode, and platformIO will be started, In the platform.ini file，
+## Build and tests
 
-`default_envs = mks_dlc32_v2_1` 
+Build the default MKS DLC32 v2.1 firmware with PlatformIO:
 
-Note:We will make a pin suitable for V1.0，Settings corresponding to the selection of coreXY.
+```sh
+pio run -d Firmware -e mks_dlc32_v2_1
+```
 
-Then compile and download.
+Run the Web-UI browser smoke test with Chromium installed:
+
+```sh
+python3 -m unittest Firmware/embedded/tests/test_mock_webui.py -v
+```
+
+The test loads the bundled Web UI in Chromium and mocks the controller
+identification response. It checks language selection, persistence, fallback
+for an unsupported language, and the narrow-screen language-button layout. It
+does not emulate the controller hardware or exercise real Wi-Fi, SD, motor, or
+laser behavior.
+
+The German UI patch is maintained in
+`Firmware/embedded/german-ui-patch.js`. After replacing the bundled ESP3D page,
+apply it with:
+
+```sh
+python3 Firmware/embedded/apply_webui_patch.py
+```
+
+Verify that the bundled `index.html.gz` includes the current patch with:
+
+```sh
+python3 Firmware/embedded/apply_webui_patch.py --check
+```
+
+The default PlatformIO environment is `mks_dlc32_v2_1`. For a CoreXY machine,
+select `mks_dlc32_v2_1_CoreXY` in `Firmware/ini/mks_dlc32.ini`.
 
