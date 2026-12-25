@@ -46,6 +46,14 @@ startup. If it cannot connect, it starts its access point and retries the
 saved STA connection every 60 seconds. Each retry is limited to 20 seconds;
 the access point stays available during retries and after STA reconnects.
 
+## Firmware backup
+
+An official Makerbase firmware image matching the installed version
+`V2.30 (8M.H35.20231206)` / `1.1h.2023120602` is archived in
+[`Firmware/backups/`](Firmware/backups/README.md). It is a vendor flash image,
+not a PlatformIO build or an OTA application image; see its README for
+provenance, checksums, and restore cautions.
+
 ## Build and tests
 
 Build the default MKS DLC32 v2.1 firmware with PlatformIO:
