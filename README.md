@@ -20,6 +20,15 @@ coordinate changes cause the preview to stop instead of moving on uncertain
 bounds. The preview sends `M3 S5`, a nonzero low-power command, so the laser
 output may be active during the frame motion.
 
+The Web-UI includes a German language option with persistent selection and
+mobile-friendly language buttons. Its small maintained patch is in
+`Firmware/embedded/german-ui-patch.js`; run
+`python3 Firmware/embedded/apply_webui_patch.py` after replacing the bundled
+ESP3D page, and use `--check` to verify the generated `index.html.gz`.
+Run the browser smoke test with
+`python3 -m unittest Firmware/embedded/tests/test_mock_webui.py`; it uses
+Chromium and a mock controller identification reply.
+
 ## Environment construction:
 
 - vscode
