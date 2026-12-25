@@ -348,6 +348,7 @@ void mks_frame_init(void) {
     frame_ctrl.cancle_enable = false;
     frame_ctrl.is_begin_run = false;
     frame_ctrl.is_finsh_run = false;
+    frame_ctrl.decision = FRAME_DECISION_NONE;
 }
 
 
@@ -520,33 +521,16 @@ void frame_run(bool is_lb) {
 static void event_handler_cave_yes(lv_obj_t* obj, lv_event_t event) {
 
 	if (event == LV_EVENT_RELEASED) {
-
-		mks_ui_page.mks_ui_page = MKS_UI_PAGE_LOADING;
-		
-		#if defined(USR_RELASE)
-			lv_obj_clean(mks_src);
-		#else 
-			lv_obj_clean(mks_global.mks_src);
-		#endif
-			start_print();
+        cavre_popup_del();
+        frame_ctrl.decision = FRAME_DECISION_START;
 	}
 }
 
 static void event_handler_cave_no(lv_obj_t* obj, lv_event_t event) {
 
 	if (event == LV_EVENT_RELEASED) {
-
-        char temp[128];
-		
         cavre_popup_del();
-
-        lv_obj_clean(mks_global.mks_src);
-
-        memset(temp, 0, sizeof(temp));
-        memcpy(temp, mks_file_list.filename_str[mks_file_list.file_choose], sizeof(temp));
-        if(temp[0] == '/') temp[0] = ' ';
-        mks_draw_inFile(temp);
-        // mks_draw_inFile(mks_file_list.filename_str[mks_file_list.file_choose]);
+        frame_ctrl.decision = FRAME_DECISION_CANCEL;
 	}
 }
 
@@ -557,6 +541,40 @@ void frame_finsh_popup(void) {
     memcpy(temp, mks_file_list.filename_str[mks_file_list.file_choose], sizeof(temp));
     if(temp[0] == '/') temp[0] = ' ';
     mks_draw_cavre_popup(temp, event_handler_cave_yes, event_handler_cave_no);
+}
+
+void mks_frame_cycle_finished(void) {
+    frame_ctrl.is_begin_run = false;
+
+    if (frame_ctrl.decision == FRAME_DECISION_START) {
+        frame_ctrl.decision = FRAME_DECISION_NONE;
+        frame_ctrl.out = false;
+        mks_ui_page.mks_ui_page = MKS_UI_PAGE_LOADING;
+        mks_lv_clean_ui();
+        start_print();
+        return;
+    }
+
+    if (frame_ctrl.decision == FRAME_DECISION_CANCEL) {
+        char filename[128];
+        memset(filename, 0, sizeof(filename));
+        memcpy(filename, mks_file_list.filename_str[mks_file_list.file_choose], sizeof(filename));
+        if (filename[0] == '/') {
+            filename[0] = ' ';
+        }
+        frame_ctrl.decision = FRAME_DECISION_NONE;
+        frame_ctrl.out = false;
+        mks_lv_clean_ui();
+        mks_draw_inFile(filename);
+        return;
+    }
+
+    frame_finsh_popup();
+    if (xSemaphoreGive(is_fram_need) != pdTRUE) {
+        grbl_send(CLIENT_SERIAL, "frame repeat scheduling failed\n");
+        return;
+    }
+    grbl_send(CLIENT_SERIAL, "frame repeat scheduled\n");
 }
 
 bool mks_get_frame_status(void) { 

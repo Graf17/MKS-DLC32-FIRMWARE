@@ -566,9 +566,8 @@ static void event_handler_cave_dec(lv_obj_t* obj, lv_event_t event) {
 void mks_draw_cavre_popup(char *fn, lv_event_cb_t event_cb_yes, lv_event_cb_t event_cb_no) {
 	
 	char buff[20];
-	mks_grbl.carve_times = 1;
-
     if(cavre_pupop.mux == true) return;
+	mks_grbl.carve_times = 1;
     cavre_pupop.com_popup_src = lv_obj_create(mks_global.mks_src, NULL);
 
 	lv_obj_set_size(cavre_pupop.com_popup_src ,350, 200);

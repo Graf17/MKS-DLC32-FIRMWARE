@@ -18,7 +18,9 @@ available; otherwise it calculates bounds from absolute `G0`/`G1` moves in
 millimeters or inches. Without metadata, relative moves, arcs, or unsupported
 coordinate changes cause the preview to stop instead of moving on uncertain
 bounds. The preview sends `M3 S5`, a nonzero low-power command, so the laser
-output may be active during the frame motion.
+output may be active during the frame motion. Framing repeats until the user
+confirms starting the job or cancels; a decision made during a frame takes
+effect after that frame completes.
 
 The Web-UI includes a German language option with persistent selection and
 mobile-friendly language buttons. Its small maintained patch is in

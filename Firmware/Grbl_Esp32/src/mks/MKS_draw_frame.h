@@ -42,6 +42,12 @@ typedef enum {
     FRAM_END,
 }FRAME_STATUS;
 
+typedef enum {
+    FRAME_DECISION_NONE,
+    FRAME_DECISION_START,
+    FRAME_DECISION_CANCEL,
+} FRAME_DECISION;
+
 
 #define FRAME_READ_FILE_BUFF        1024    // 读取1K数据
 
@@ -57,6 +63,7 @@ typedef struct {
     bool            is_finsh_run;                  // 检测是否巡边完成
     bool            is_begin_run;                  // 开始检测
     bool            out;
+    volatile FRAME_DECISION decision;
 
     // 用于记录文件信息
     uint32_t        file_size;
@@ -75,6 +82,7 @@ extern SemaphoreHandle_t is_fram_need;
 void mks_draw_frame(void);
 void mks_run_frame(char *parameter);
 void mks_frame_init(void);
+void mks_frame_cycle_finished(void);
 bool mks_get_frame_status(void);
 void frame_finsh_popup(void);
 void frame_run(void);
