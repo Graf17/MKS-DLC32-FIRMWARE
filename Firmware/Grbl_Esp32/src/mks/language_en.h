@@ -10,7 +10,7 @@
 #define CONTROL_EN              "Control"           
 #define SCULPTURE_EN            "Sculpture"         
 #define TOOL_EN                 "Tool"          
-#define MPOS_EN                 "Mechanical coordinat"          
+#define MPOS_EN                 "Mechanical coordinates"
 #define WPOS_EN                 "Working coordinates"
 #define WIFI_CONNECT_EN   	    "Connect"
 #define WIFI_DISCONNECT_EN	    "Disconnect"

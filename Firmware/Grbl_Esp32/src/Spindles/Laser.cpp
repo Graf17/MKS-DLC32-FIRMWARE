@@ -28,6 +28,23 @@ namespace Spindles {
         return laser_mode->get();  // can use M4 (CCW) laser mode.
     }
 
+    // Called from the stepper ISR, so it must not ramp or delay like PWM::set_rpm().
+    uint32_t Laser::set_rpm(uint32_t rpm) {
+        if (_output_pin == UNDEFINED_PIN) {
+            return rpm;
+        }
+
+        rpm = rpm * sys.spindle_speed_ovr / 100;
+        if (rpm > _max_rpm) {
+            rpm = _max_rpm;
+        }
+        sys.spindle_speed = rpm;
+
+        set_enable_pin(gc_state.modal.spindle != SpindleState::Disable);
+        set_output(rpm == 0 ? _pwm_off_value : map_uint32_t(rpm, 0, _max_rpm, _pwm_min_value, _pwm_max_value));
+        return 0;
+    }
+
     void Laser::config_message() {
         grbl_msg_sendf(CLIENT_ALL,
                        MsgLevel::Info,

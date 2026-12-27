@@ -163,6 +163,28 @@ static void event_henadle_pupup_com(lv_obj_t* obj, lv_event_t event) {
 	}
 }
 
+#ifdef FALCON1_XY_PROFILE
+// Carving and framing are rejected by the controller unless it is idle, e.g. after power-on.
+static bool machine_ready(void) {
+	if (sys.state == State::Idle) return true;
+	char* reason = (char*)(sys.state == State::Alarm ? "Use HHome first" : "Machine busy");
+	mks_draw_common_popup_info_com("Warning", "Not ready", reason, event_henadle_pupup_com);
+	return false;
+}
+
+static void event_handler_hhome(lv_obj_t* obj, lv_event_t event) {
+	if (event == LV_EVENT_RELEASED) request_hard_home();
+}
+
+static void event_handler_frame(lv_obj_t* obj, lv_event_t event) {
+	if (event != LV_EVENT_RELEASED || mks_homing_pending() || !machine_ready()) return;
+
+	mks_ui_page.mks_ui_page = MKS_UI_PAGE_LOADING;
+	mks_lv_clean_ui();
+	mks_draw_frame();
+}
+#endif
+
 static void set_xy_pos(lv_obj_t* obj, lv_event_t event) {
 	if(event != LV_EVENT_RELEASED) return;
 	if(sys.state == State::Idle && mks_get_motor_status() ) {
@@ -185,14 +207,20 @@ static void set_z_pos(lv_obj_t* obj, lv_event_t event) {
 
 static void set_xyz_pos(lv_obj_t* obj, lv_event_t event) {
 
-	if(event == LV_EVENT_RELEASED ) {
+	if(event == LV_EVENT_RELEASED && !mks_homing_pending()) {
 		set_click_status(false);
 
 		if(sys.state == State::Idle && mks_get_motor_status() ) {
+#ifdef FALCON1_XY_PROFILE
+			MKS_GRBL_CMD_SEND("G92X0Y0\n");
+			mks_draw_common_popup_info_com("Info", "Zero set", " ", event_henadle_pupup_com);
+#else
 			MKS_GRBL_CMD_SEND("G92X0Y0Z0\n");
 			mks_draw_common_popup_info_com("Info", "Positioning success", " ", event_henadle_pupup_com);
+#endif
 		}else {
-			mks_draw_common_popup_info_com("Warning", "Please wait machine stop!", " ", event_henadle_pupup_com);
+			char* reason = (char*)(sys.state == State::Alarm ? "Use HHome first" : "Please wait machine stop!");
+			mks_draw_common_popup_info_com("Warning", reason, " ", event_henadle_pupup_com);
 		}
 	}
 }
@@ -249,7 +277,10 @@ static void event_handler(lv_obj_t* obj, lv_event_t event) {
 	
 	if((event == LV_EVENT_RELEASED) || (event == LV_EVENT_PRESS_LOST)) {
 
+		if (mks_homing_pending()) return;
+
 		switch(id) {
+			case ID_INF_XY_HOME: set_xy_home(); break;
 			case ID_INF_UP:	move_ctrl('Y', 1); break;
 			case ID_INF_DOWN: move_ctrl('Y', 0); break;
 			case ID_INF_LEFT: move_ctrl('X', 0); break;
@@ -261,9 +292,16 @@ static void event_handler(lv_obj_t* obj, lv_event_t event) {
 			case ID_INF_BACK: grbl_send(CLIENT_SERIAL, "into back\n"); event_handler_back(); break;
 			case ID_INF_STEP: event_handler_len_set(); break;
 			case ID_INF_SPEED: event_handler_speed(); break;
-			case ID_INF_CARVE: event_handler_sure(); break; 
+			case ID_INF_CARVE:
+#ifdef FALCON1_XY_PROFILE
+				if (!machine_ready()) break;
+#endif
+				event_handler_sure();
+				break;
+#ifndef FALCON1_XY_PROFILE
 			case ID_INF_L_NEXT	:	disp_imgbtn_1_del(); disp_imgbtn_2(); break;
 			case ID_INF_L_UP	: 	disp_imgbtn_2_del();  disp_imgbtn_1(); break;
+#endif
 			// case ID_INF_XY_POS:	set_xy_pos();		break;
 			// case ID_INF_Z_POS :	set_z_pos(); 		break;
 			case ID_INF_KNIFE: set_knife(); break;
@@ -319,11 +357,15 @@ static void disp_imgbtn(void) {
     move_page.y_p = lv_imgbtn_creat_mks(mks_global.mks_src_2, move_page.y_p, &png_down_pre, &png_down, LV_ALIGN_IN_TOP_LEFT, 88, 138, event_handler);
     move_page.x_n = lv_imgbtn_creat_mks(mks_global.mks_src_2, move_page.x_n, &png_left_pre, &png_left, LV_ALIGN_IN_TOP_LEFT, 10, 74, event_handler);
     move_page.x_p = lv_imgbtn_creat_mks(mks_global.mks_src_2, move_page.x_p, &png_right_pre, &png_right, LV_ALIGN_IN_TOP_LEFT, 166, 74, event_handler);
+#ifndef FALCON1_XY_PROFILE
 	move_page.z_n = lv_imgbtn_creat_mks(mks_global.mks_src_2, move_page.z_n, &png_z_up_pre, &png_z_up, LV_ALIGN_IN_TOP_LEFT, 244, 10, event_handler);
 	move_page.z_p = lv_imgbtn_creat_mks(mks_global.mks_src_2, move_page.z_p, &png_z_down_pre, &png_z_down, LV_ALIGN_IN_TOP_LEFT, 244, 138, event_handler);
+#endif
 
 	move_page.xy_home = lv_imgbtn_creat_mks(mks_global.mks_src_2, move_page.xy_home, &png_xyhome_pre, &png_xyhome, LV_ALIGN_IN_TOP_LEFT, 88, 74, event_handler);
+#ifndef FALCON1_XY_PROFILE
 	move_page.z_home = lv_imgbtn_creat_mks(mks_global.mks_src_2, move_page.z_home, &png_z_home_pre, &png_z_home, LV_ALIGN_IN_TOP_LEFT, 244, 74, event_handler);
+#endif
 
 	// infile_page.btn_sure_print = lv_imgbtn_creat_mks(mks_global.mks_src_1, infile_page.btn_sure_print, &png_infile_cave_pre, &png_infile_cave, LV_ALIGN_IN_LEFT_MID, 370,-15, event_handler);
 	infile_page.btn_cancle = lv_imgbtn_creat_mks(mks_global.mks_src_1, infile_page.btn_cancle, &back, &back, LV_ALIGN_IN_LEFT_MID,10, -15 , event_handler);
@@ -345,6 +387,16 @@ static void disp_down_set(lv_obj_t* obj, lv_event_t event) {
 
 static void disp_imgbtn_1(void) {
 
+#ifdef FALCON1_XY_PROFILE
+	// Same top row as the Makerbase file page: HHome, Position, Frame.
+	move_page.hard_home = lv_imgbtn_creat_mks(mks_global.mks_src_1, move_page.hard_home, &png_hhome_pre, &png_hhome_pre, LV_ALIGN_IN_TOP_LEFT, 200, 5, event_handler_hhome);
+	move_page.position = lv_imgbtn_creat_mks(mks_global.mks_src_1, move_page.position, &png_position_pre, &png_position, LV_ALIGN_IN_TOP_LEFT, 290, 5, set_xyz_pos);
+	infile_page.btn_frame = lv_imgbtn_creat_mks(mks_global.mks_src_1, infile_page.btn_frame, &png_infile_frame_pre, &png_infile_frame, LV_ALIGN_IN_TOP_LEFT, 380, 5, event_handler_frame);
+
+	move_page.label_hard_home = label_for_imgbtn_name(mks_global.mks_src_1, move_page.label_hard_home, move_page.hard_home, 0, 0, "HHome");
+	move_page.label_position = label_for_imgbtn_name(mks_global.mks_src_1, move_page.label_position, move_page.position, 0, 0, "Set Zero");
+	infile_page.label_frame = label_for_imgbtn_name(mks_global.mks_src_1, infile_page.label_frame, infile_page.btn_frame, 0, 0, "Frame");
+#else
 	move_page.xy_clear = lv_imgbtn_creat_mks(mks_global.mks_src_1, move_page.xy_clear, &png_xyclear_pre, &png_xyclear, LV_ALIGN_IN_TOP_LEFT, 170, 5, set_xy_pos);
 	move_page.z_clear = lv_imgbtn_creat_mks(mks_global.mks_src_1, move_page.z_clear, &png_zclear_pre, &png_zclear, LV_ALIGN_IN_TOP_LEFT, 240, 5, set_z_pos);
 	move_page.knife = lv_imgbtn_creat_mks(mks_global.mks_src_1, move_page.knife, &png_knife_pre, &png_knife, LV_ALIGN_IN_TOP_LEFT, 310, 5, event_handler);
@@ -354,17 +406,22 @@ static void disp_imgbtn_1(void) {
 	move_page.label_z_clear = label_for_imgbtn_name(mks_global.mks_src_1, move_page.label_z_clear, move_page.z_clear, 0, 0, "Z Clear");
 	move_page.label_knife = label_for_imgbtn_name(mks_global.mks_src_1, move_page.label_knife, move_page.knife, 0, 0, "Knife");
 	move_page.label_next = label_for_imgbtn_name(mks_global.mks_src_1, move_page.label_next, move_page.next, 0, 0, "Next");
+#endif
 }
 
 static void disp_imgbtn_1_del(void) {
 	lv_obj_del(move_page.xy_clear);
+#ifndef FALCON1_XY_PROFILE
 	lv_obj_del(move_page.z_clear);
 	lv_obj_del(move_page.knife);
+#endif
 	lv_obj_del(move_page.next);
 
 	lv_obj_del(move_page.label_xy_clear);
+#ifndef FALCON1_XY_PROFILE
 	lv_obj_del(move_page.label_z_clear);
 	lv_obj_del(move_page.label_knife);
+#endif
 	lv_obj_del(move_page.label_next);
 }
 
@@ -425,7 +482,9 @@ static void disp_label(void) {
 	
 	move_page.label_xpos = label_for_text(mks_global.mks_src_1, move_page.label_xpos, NULL, 93, 5, LV_ALIGN_IN_TOP_LEFT,  	"X:0");
 	move_page.label_ypos = label_for_text(mks_global.mks_src_1, move_page.label_ypos, NULL, 93, 36, LV_ALIGN_IN_TOP_LEFT,	"Y:0");
+#ifndef FALCON1_XY_PROFILE
 	move_page.label_zpos = label_for_text(mks_global.mks_src_1, move_page.label_zpos, NULL, 93, 66, LV_ALIGN_IN_TOP_LEFT,  	"Z:0");
+#endif
 
 	if(mks_grbl.move_dis == M_0_1_MM) {
 		move_page.label_len = mks_lvgl_long_sroll_label_with_wight_set_center(move_page.btn_len, move_page.label_len, 0, 0, "0.1mm", 50);
@@ -443,7 +502,12 @@ static void disp_label(void) {
 		move_page.label_speed = mks_lvgl_long_sroll_label_with_wight_set_center(move_page.btn_speed, move_page.label_speed, 0, 0, "High Speed", 100);
 	}	
 
-	infile_page.label_sculpture = mks_lvgl_long_sroll_label_with_wight_set_center(infile_page.btn_sculpture, infile_page.label_sculpture, 0, 0, "Sculpture", 100);
+#ifdef FALCON1_XY_PROFILE
+	const char* carve_label = "Engrave";
+#else
+	const char* carve_label = "Sculpture";
+#endif
+	infile_page.label_sculpture = mks_lvgl_long_sroll_label_with_wight_set_center(infile_page.btn_sculpture, infile_page.label_sculpture, 0, 0, carve_label, 100);
 }
 
 void infile_clean_obj(lv_obj_t *obj_src) {

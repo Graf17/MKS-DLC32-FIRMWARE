@@ -47,6 +47,10 @@ uint8_t check_action_command(uint8_t data);
 void client_init();
 void client_reset_read_buffer(uint8_t client);
 
+// Commands queued by the touchscreen that are not executed yet.
+void client_reset_input_queue();
+bool client_input_pending();
+
 // Returns the number of bytes available in the RX serial buffer.
 uint8_t client_get_rx_buffer_available(uint8_t client);
 

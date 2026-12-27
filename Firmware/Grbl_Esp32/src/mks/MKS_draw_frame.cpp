@@ -1,4 +1,5 @@
 #include "MKS_draw_frame.h"
+#include "MKS_frame_program.h"
 #include "../WebUI/Commands.h"
 #include "../WebUI/WebSettings.h"
 #include "../WebUI/ESPResponse.h"
@@ -11,7 +12,7 @@
 FRAME_CRTL_T frame_ctrl;
 FRAME_PAGE_T frame_page;
 
-static constexpr int FRAME_FEED_RATE = 3000;
+static constexpr int FRAME_FEED_RATE = 6000;
 
 // 创建内核对象句柄
 SemaphoreHandle_t is_fram_need = NULL;
@@ -136,6 +137,10 @@ static void include_frame_axis(float value, float& minimum, float& maximum, bool
 }
 
 static void parse_bounds_metadata(const char* line, FrameBounds& bounds) {
+    // Cheap check first: this runs for every line of the file.
+    if (strchr(line, 'o') == NULL && strchr(line, 'O') == NULL) {
+        return;
+    }
     String lower = line;
     lower.toLowerCase();
     int bounds_pos = lower.indexOf("bounds");
@@ -290,17 +295,44 @@ static bool calculate_frame_bounds(char* path, int& coord_select) {
         bounds.unsupported_motion = true;
     }
     char line[FRAME_READ_FILE_BUFF] = {};
-    bool read_error = false;
-    while (myFile.available()) {
-        memset(line, 0, sizeof(line));
-        if (!readFileLine(line, sizeof(line))) {
-            read_error = myFile.available() > 0;
-            break;
+    // Reading in blocks is much faster than readFileLine(), which reads byte by byte.
+    static uint8_t block[512];
+    size_t         length      = 0;
+    const uint32_t total       = myFile.size();
+    uint32_t       done        = 0;
+    uint32_t       shown       = 0;
+    bool           read_error  = false;
+    bool           end_of_file = false;
+    while (!end_of_file && !read_error) {
+        int count   = myFile.read(block, sizeof(block));
+        end_of_file = count <= 0;
+        for (int i = 0; i < count || (end_of_file && length > 0); i++) {
+            if (!end_of_file && block[i] != '\n') {
+                if (length >= sizeof(line) - 1) {
+                    read_error = true;
+                    break;
+                }
+                line[length++] = block[i];
+                continue;
+            }
+            line[length] = '\0';
+            length       = 0;
+            parse_bounds_metadata(line, bounds);
+            if (!parse_frame_gcode_line(line, bounds)) {
+                read_error = true;
+                break;
+            }
         }
-        parse_bounds_metadata(line, bounds);
-        if (!parse_frame_gcode_line(line, bounds)) {
-            read_error = true;
-            break;
+        if (count > 0) {
+            done += count;
+            uint32_t percent = total ? static_cast<uint64_t>(done) * 100 / total : 0;
+            if (percent >= shown + 5) {
+                shown = percent;
+                char progress[32];
+                snprintf(progress, sizeof(progress), "Loading File... %u%%", percent);
+                mks_lv_label_updata(frame_page.label_text, progress);
+                lv_refr_now(lv_refr_get_disp_refreshing());
+            }
         }
         WebUI::COMMANDS::wait(0);
     }
@@ -349,6 +381,10 @@ void mks_frame_init(void) {
     frame_ctrl.is_begin_run = false;
     frame_ctrl.is_finsh_run = false;
     frame_ctrl.decision = FRAME_DECISION_NONE;
+    frame_ctrl.error = NULL;
+    frame_ctrl.bounds_ready = false;
+    frame_ctrl.returning = false;
+    frame_ctrl.reset_count = sys_reset_count;
 }
 
 
@@ -378,92 +414,68 @@ void event_handle_no(lv_obj_t* obj, lv_event_t event) {
 }
 
 
+// Queues a frame block for the coordinate system of the file, restoring the current modal state afterwards.
+static bool queue_frame_block(bool (*build)(char*, size_t, const FrameProgram&)) {
+    FrameProgram frame = {};
+    frame.x_min                 = frame_ctrl.x_min;
+    frame.y_min                 = frame_ctrl.y_min;
+    frame.x_max                 = frame_ctrl.x_max;
+    frame.y_max                 = frame_ctrl.y_max;
+    frame.feed_rate             = FRAME_FEED_RATE;
+    frame.coord_select          = frame_ctrl.coord_select;
+    frame.previous_coord_select = static_cast<int>(gc_state.modal.coord_select);
+    frame.previous_feed_rate    = gc_state.modal.feed_rate == FeedRate::UnitsPerMin ? gc_state.feed_rate : 0;
+    frame.restore_inches        = gc_state.modal.units == Units::Inches;
+    frame.restore_incremental   = gc_state.modal.distance == Distance::Incremental;
+    frame.restore_inverse_time  = gc_state.modal.feed_rate == FeedRate::InverseTime;
+
+    static char program[384];
+    if (frame_ctrl.reset_count != sys_reset_count || sys.state != State::Idle || client_input_pending()) {
+        frame_ctrl.error = "Machine busy or reset";
+        return false;
+    }
+    if (!build(program, sizeof(program), frame) || !WebUI::inputBuffer.push(program)) {
+        frame_ctrl.error = "Commands not queued";
+        return false;
+    }
+    grbl_send(CLIENT_SERIAL, program);
+    return true;
+}
+
 void mks_run_frame(char *parameter) {
 
-    char frame_cmd[64];
-    Units previous_units = gc_state.modal.units;
-    Distance previous_distance = gc_state.modal.distance;
-    FeedRate previous_feed_mode = gc_state.modal.feed_rate;
-    float previous_feed_rate = gc_state.feed_rate;
-    int previous_coord_select = static_cast<int>(gc_state.modal.coord_select);
-    int frame_coord_select = previous_coord_select;
+    int frame_coord_select = static_cast<int>(gc_state.modal.coord_select);
     frame_ctrl.cancle_enable = true;
     frame_ctrl.out = true;
 
-    if (sys.state != State::Idle && sys.state != State::Alarm) {    // 判断SD卡状态
-        mks_lv_label_updata(frame_page.label_text, "SD is busy...");
-        lv_refr_now(lv_refr_get_disp_refreshing());
-        frame_ctrl.cancle_enable = true;
-        return ;
-    }
-
-    grbl_sendf(CLIENT_SERIAL, "frame file:%s\n", frame_ctrl.file_name);
-    if (!calculate_frame_bounds(parameter, frame_coord_select)) {
-        mks_lv_label_updata(frame_page.label_text, "Cannot calculate frame");
-        grbl_send(CLIENT_SERIAL, "[MSG:Frame unavailable: unsupported or invalid G-code bounds]\r\n");
-        frame_ctrl.is_begin_run = false;
+    // Errors are only recorded here; the display task shows them, see mks_frame_abort_if_needed().
+    frame_ctrl.is_begin_run = false;
+    if (sys.state != State::Idle) {
+        frame_ctrl.error = "Machine not idle";
         return;
     }
 
-    frame_ctrl.is_use_same_file = true;
+    // The bounds are calculated for the first outline only and reused for the repetitions.
+    if (!frame_ctrl.bounds_ready) {
+        grbl_sendf(CLIENT_SERIAL, "frame file:%s\n", frame_ctrl.file_name);
+        if (!calculate_frame_bounds(parameter, frame_coord_select)) {
+            grbl_send(CLIENT_SERIAL, "[MSG:Frame unavailable: unsupported or invalid G-code bounds]\r\n");
+            frame_ctrl.error = "Cannot calculate frame";
+            return;
+        }
+        frame_ctrl.coord_select = frame_coord_select;
+        frame_ctrl.bounds_ready = true;
+        grbl_sendf(CLIENT_SERIAL, "(%.2f, %.2f), (%.2f, %.2f)\n", frame_ctrl.x_min, frame_ctrl.y_min, frame_ctrl.x_max, frame_ctrl.y_max);
+    }
 
-    grbl_sendf(CLIENT_SERIAL ,"(%.2f, %.2f), (%.2f, %.2f)", 
-                                frame_ctrl.x_min, 
-                                frame_ctrl.y_min, 
-                                frame_ctrl.x_max, 
-                                frame_ctrl.y_max);
-    closeFile();
+    frame_ctrl.is_use_same_file = true;
     mks_lv_label_updata(frame_page.label_text, "Running...");
     lv_refr_now(lv_refr_get_disp_refreshing()); 
 
-    MKS_GRBL_CMD_SEND("G21 G90 G94\n");
-    if (frame_coord_select != previous_coord_select) {
-        sprintf(frame_cmd, "G%d\n", 54 + frame_coord_select);
-        MKS_GRBL_CMD_SEND(frame_cmd);
-    }
-    MKS_GRBL_CMD_SEND("M3 S5\n");
-
-    sprintf(frame_cmd, "G0 X%f Y%f\n", frame_ctrl.x_min, frame_ctrl.y_min); // point 0
-    MKS_GRBL_CMD_SEND(frame_cmd);
-    grbl_send(CLIENT_SERIAL ,frame_cmd);
-
-    sprintf(frame_cmd, "G1 Y%f F%d\n", frame_ctrl.y_max, FRAME_FEED_RATE);  // point 1
-    MKS_GRBL_CMD_SEND(frame_cmd);
-    grbl_send(CLIENT_SERIAL ,frame_cmd);
-
-    sprintf(frame_cmd, "G1 X%f F%d\n", frame_ctrl.x_max, FRAME_FEED_RATE); // point 2
-    MKS_GRBL_CMD_SEND(frame_cmd);
-    grbl_send(CLIENT_SERIAL ,frame_cmd);
-
-    sprintf(frame_cmd, "G1 Y%f F%d\n", frame_ctrl.y_min, FRAME_FEED_RATE); // point 3
-    MKS_GRBL_CMD_SEND(frame_cmd);
-    grbl_send(CLIENT_SERIAL ,frame_cmd);
-
-    sprintf(frame_cmd, "G1 X%f F%d\n", frame_ctrl.x_min, FRAME_FEED_RATE); // point 4
-    MKS_GRBL_CMD_SEND(frame_cmd);
-    grbl_send(CLIENT_SERIAL ,frame_cmd);
-    
-    MKS_GRBL_CMD_SEND("M5\n");
-    MKS_GRBL_CMD_SEND("G0 X0 Y0\n");
-    if (previous_feed_mode == FeedRate::UnitsPerMin && previous_feed_rate > 0) {
-        sprintf(frame_cmd, "F%.3f\n", previous_feed_rate);
-        MKS_GRBL_CMD_SEND(frame_cmd);
-    }
-    if (frame_coord_select != previous_coord_select) {
-        sprintf(frame_cmd, "G%d\n", 54 + previous_coord_select);
-        MKS_GRBL_CMD_SEND(frame_cmd);
-    }
-    if (previous_units == Units::Inches) {
-        MKS_GRBL_CMD_SEND("G20\n");
-    }
-    if (previous_distance == Distance::Incremental) {
-        MKS_GRBL_CMD_SEND("G91\n");
-    }
-    if (previous_feed_mode == FeedRate::InverseTime) {
-        MKS_GRBL_CMD_SEND("G93\n");
+    if (!queue_frame_block(build_frame_program)) {
+        return;
     }
 
-    // frame_run(frame_ctrl.is_use_lb);
     frame_ctrl.is_begin_run = true;
     frame_ctrl.cancle_enable = true;
     grbl_send(CLIENT_SERIAL ,"frame finsh\n");
@@ -546,6 +558,14 @@ void frame_finsh_popup(void) {
 void mks_frame_cycle_finished(void) {
     frame_ctrl.is_begin_run = false;
 
+    // Once confirmed or cancelled, return to the work origin before continuing.
+    if (frame_ctrl.decision != FRAME_DECISION_NONE && !frame_ctrl.returning) {
+        frame_ctrl.returning = true;
+        mks_lv_label_updata(frame_page.label_text, "Returning...");
+        frame_ctrl.is_begin_run = queue_frame_block(build_frame_return);
+        return;
+    }
+
     if (frame_ctrl.decision == FRAME_DECISION_START) {
         frame_ctrl.decision = FRAME_DECISION_NONE;
         frame_ctrl.out = false;
@@ -577,9 +597,37 @@ void mks_frame_cycle_finished(void) {
     grbl_send(CLIENT_SERIAL, "frame repeat scheduled\n");
 }
 
+static void event_handler_frame_warning(lv_obj_t* obj, lv_event_t event) {
+    if (event == LV_EVENT_RELEASED) {
+        common_popup_com_del();
+    }
+}
+
+// Ends the frame preview after an error, alarm or reset, so it is never repeated afterwards.
+bool mks_frame_abort_if_needed(void) {
+    const char* reason = frame_ctrl.error;
+    if (reason == NULL) {
+        if (frame_ctrl.reset_count != sys_reset_count) {
+            reason = "Reset or endstop";
+        } else if (sys.state == State::Alarm) {
+            reason = "Alarm";
+        } else {
+            return false;
+        }
+    }
+    frame_ctrl.error        = NULL;
+    frame_ctrl.is_begin_run = false;
+    frame_ctrl.decision     = FRAME_DECISION_NONE;
+    frame_ctrl.out          = false;
+    mks_lv_clean_ui();
+    mks_draw_inFile(frame_ctrl.current_file_name);
+    mks_draw_common_popup_info_com((char*)"Frame stopped", (char*)reason, (char*)" ", event_handler_frame_warning);
+    return true;
+}
+
 bool mks_get_frame_status(void) { 
 
-    if(sys.state == State::Idle) {
+    if(sys.state == State::Idle && !client_input_pending()) {
         frame_ctrl.is_finsh_run = true;
     }else{
         frame_ctrl.is_finsh_run = false;

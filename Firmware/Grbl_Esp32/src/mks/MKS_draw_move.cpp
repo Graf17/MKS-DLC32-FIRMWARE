@@ -1,4 +1,9 @@
 #include "MKS_draw_move.h"
+#include "../WebUI/InputBuffer.h"
+
+#ifdef FALCON1_XY_PROFILE
+LV_IMG_DECLARE(png_hhome_pre);
+#endif
 
 MKS_MOVE_PAGE move_page;
 MKS_MOVE_CTRL_T ui_move_ctrl;
@@ -149,59 +154,36 @@ static void event_handler_len(lv_obj_t* obj, lv_event_t event) {
 	}
 }
 
-void set_home(void) {
-
-	// 保证主轴不会打开
-	MKS_GRBL_CMD_SEND("M5\n");
-	mks_grbl.cnc_pwr = GRBL_CNC_OFF;
-
-	if(mks_ui_page.mks_ui_page == MKS_UI_Control) {
-		// lv_label_set_text(move_page.label_cnc_pwr, "OFF");
+static void request_zero_move(const char* command) {
+	if (sys.state == State::Alarm) {
+		// The jog would be rejected, so do not report it as requested.
+		mks_draw_common_popup_info_com("Warning", "Machine in alarm", "Use HHome first", event_henadle_pupup_com);
+		return;
 	}
-
-	MKS_GRBL_CMD_SEND("$J=G90X0Y0F2000\n");
 	set_click_status(false);
-	mks_draw_common_pupup_info("Info", "Homing...", " ");
-	ui_move_ctrl.soft_homing_status = HOMING_START;
+	if (WebUI::inputBuffer.push(command)) {
+		mks_grbl.cnc_pwr = GRBL_CNC_OFF;
+		mks_draw_common_popup_info_com("Info", "Move requested", "Not homing", event_henadle_pupup_com);
+	} else {
+		mks_draw_common_popup_info_com("Warning", "Move not queued", "Please retry", event_henadle_pupup_com);
+	}
 }
 
+void set_home(void) {
+	request_zero_move("M5\n$J=G90X0Y0F2000\n");
+}
 
 void set_xy_home(void) {
-
-	// 保证主轴不会打开
-	MKS_GRBL_CMD_SEND("M5\n");
-	mks_grbl.cnc_pwr = GRBL_CNC_OFF;
-	
-	if(mks_ui_page.mks_ui_page == MKS_UI_Control) {
-		// lv_label_set_text(move_page.label_cnc_pwr, "OFF");
-	}
-
-	MKS_GRBL_CMD_SEND("$J=G90X0Y0F2000\n");
-	set_click_status(false);
-	mks_draw_common_pupup_info("Info", "Homing...", " ");
-	ui_move_ctrl.soft_homing_status = HOMING_START;
+	request_zero_move("M5\n$J=G90X0Y0F2000\n");
 }
 
-
 void set_z_home(void) {
-
-	// 保证激光不会打开
-	MKS_GRBL_CMD_SEND("M5\n");
-	mks_grbl.cnc_pwr = GRBL_CNC_OFF;
-
-	if(mks_ui_page.mks_ui_page == MKS_UI_Control) {
-		// lv_label_set_text(move_page.label_cnc_pwr, "OFF");
-	}
-
-	MKS_GRBL_CMD_SEND("$J=G90Z0F1000\n");
-	set_click_status(false);\
-	mks_draw_common_pupup_info("Info", "Homing...", " ");
-	ui_move_ctrl.soft_homing_status = HOMING_START;
+	request_zero_move("M5\n$J=G90Z0F1000\n");
 }
 
 static void set_xy_pos(lv_obj_t* obj, lv_event_t event) {
 
-	if(event != LV_EVENT_RELEASED) return;
+	if(event != LV_EVENT_RELEASED || mks_homing_pending()) return;
 	set_click_status(false);
 	if(sys.state == State::Idle && mks_get_motor_status() ) {
 		MKS_GRBL_CMD_SEND("G92X0Y0\n");
@@ -224,15 +206,21 @@ static void set_z_pos(lv_obj_t* obj, lv_event_t event) {
 
 static void set_xyz_pos(lv_obj_t* obj, lv_event_t event) {
 
-	if(event == LV_EVENT_RELEASED ) {
+	if(event == LV_EVENT_RELEASED && !mks_homing_pending()) {
 		
 		set_click_status(false);
 
 		if(sys.state == State::Idle && mks_get_motor_status() ) {
+#ifdef FALCON1_XY_PROFILE
+			MKS_GRBL_CMD_SEND("G92X0Y0\n");
+			mks_draw_common_popup_info_com("Info", "Zero set", " ", event_henadle_pupup_com);
+#else
 			MKS_GRBL_CMD_SEND("G92X0Y0Z0\n");
 			mks_draw_common_popup_info_com("Info", "Positioning success", " ", event_henadle_pupup_com);
+#endif
 		}else {
-			mks_draw_common_popup_info_com("Warning", "Please wait machine stop!", " ", event_henadle_pupup_com);
+			char* reason = (char*)(sys.state == State::Alarm ? "Use HHome first" : "Please wait machine stop!");
+			mks_draw_common_popup_info_com("Warning", reason, " ", event_henadle_pupup_com);
 		}
 	}
 }
@@ -251,26 +239,43 @@ static void set_knife() {
 }
 
 
-static void set_hhome(void) {
+static const uint32_t HOMING_START_TIMEOUT_MS = 5000;
 
-	MKS_GRBL_CMD_SEND("M5\n");
-	mks_grbl.power_persen = P_0_PERSEN;
-
-	if(mks_ui_page.mks_ui_page == MKS_UI_Control) {
-		
-	}
-
-	set_click_status(false);
-
-	if(hard_limits->get() && homing_enable->get()) {
-		MKS_GRBL_CMD_SEND("$H\n");
-		ui_move_ctrl.hard_homing_status = HOMING_START;
-		mks_draw_common_pupup_info("Info", "Homing...", " ");
-	}
-	else {
-		mks_draw_common_popup_info_com("Warning", "No Enable Hard Homing...", " ", event_henadle_pupup_com);
-	}
+bool mks_homing_pending(void) {
+	return ui_move_ctrl.hard_homing_status != HOMING_NONE || sys.state == State::Homing;
 }
+
+void request_hard_home(void) {
+	if (mks_homing_pending()) return;
+
+	if (!homing_enable->get() || !hard_limits->get()) {
+		mks_draw_common_popup_info_com("Warning", "Homing disabled", "Check $21 and $22", event_henadle_pupup_com);
+		return;
+	}
+	if ((sys.state != State::Idle && sys.state != State::Alarm) || client_input_pending()) {
+		mks_draw_common_popup_info_com("Warning", "Machine busy", " ", event_henadle_pupup_com);
+		return;
+	}
+
+	ui_move_ctrl.homing_count = sys_homing_count;
+	ui_move_ctrl.reset_count = sys_reset_count;
+	ui_move_ctrl.request_ms = millis();
+	// M5 is rejected while in alarm; the reset that caused it already stopped the output.
+	if (!WebUI::inputBuffer.push(sys.state == State::Alarm ? "$H\n" : "M5\n$H\n")) {
+		mks_draw_common_popup_info_com("Warning", "Homing not queued", "Please retry", event_henadle_pupup_com);
+		return;
+	}
+	mks_grbl.power_persen = P_0_PERSEN;
+	ui_move_ctrl.hard_homing_status = HOMING_START;
+	set_click_status(false);
+	mks_draw_common_pupup_info("Info", "Homing...", " ");
+}
+
+#ifdef FALCON1_XY_PROFILE
+static void event_handler_hhome(lv_obj_t* obj, lv_event_t event) {
+	if (event == LV_EVENT_RELEASED) request_hard_home();
+}
+#endif
 
 static void set_cnc_power(bool status, uint8_t persen) {
 
@@ -341,7 +346,7 @@ void set_move_back(void) {
 
 static void event_handler(lv_obj_t* obj, lv_event_t event) {
 
-	if(event != LV_EVENT_RELEASED) return;
+	if(event != LV_EVENT_RELEASED || mks_homing_pending()) return;
 
 	uint8_t id = get_event(obj);
 
@@ -356,7 +361,7 @@ static void event_handler(lv_obj_t* obj, lv_event_t event) {
 		case ID_M_SPEED	:	set_speed();		break;
 		case ID_M_UNLOCK:	mc_unlock();		break;
 		case ID_M_HOME	:	set_home();			break;
-		case ID_M_HHOME	:	set_hhome();		break;
+		case ID_M_HHOME	:	request_hard_home();	break;
 		case ID_M_BACK	: 	set_move_back(); 	break;
 		case ID_M_XY_HOME:	set_xy_home(); 		break;
 		case ID_M_Z_HOME:	set_z_home();		break;
@@ -407,22 +412,34 @@ static void disp_imgbtn(void) {
     move_page.y_p = lv_imgbtn_creat_mks(mks_global.mks_src_2, move_page.y_p, &png_down_pre, &png_down, LV_ALIGN_IN_TOP_LEFT, 88, 138, event_handler);
     move_page.x_n = lv_imgbtn_creat_mks(mks_global.mks_src_2, move_page.x_n, &png_left_pre, &png_left, LV_ALIGN_IN_TOP_LEFT, 10, 74, event_handler);
     move_page.x_p = lv_imgbtn_creat_mks(mks_global.mks_src_2, move_page.x_p, &png_right_pre, &png_right, LV_ALIGN_IN_TOP_LEFT, 166, 74, event_handler);
+#ifndef FALCON1_XY_PROFILE
 	move_page.z_n = lv_imgbtn_creat_mks(mks_global.mks_src_2, move_page.z_n, &png_z_up_pre, &png_z_up, LV_ALIGN_IN_TOP_LEFT, 244, 10, event_handler);
 	move_page.z_p = lv_imgbtn_creat_mks(mks_global.mks_src_2, move_page.z_p, &png_z_down_pre, &png_z_down, LV_ALIGN_IN_TOP_LEFT, 244, 138, event_handler);
+#endif
 
 	move_page.xy_home = lv_imgbtn_creat_mks(mks_global.mks_src_2, move_page.xy_home, &png_xyhome_pre, &png_xyhome, LV_ALIGN_IN_TOP_LEFT, 88, 74, event_handler);
+#ifndef FALCON1_XY_PROFILE
 	move_page.z_home = lv_imgbtn_creat_mks(mks_global.mks_src_2, move_page.z_home, &png_z_home_pre, &png_z_home, LV_ALIGN_IN_TOP_LEFT, 244, 74, event_handler);
+#endif
 }
 
 static void disp_imgbtn_1_del(void) {
 	lv_obj_del(move_page.xy_clear);
+#ifdef FALCON1_XY_PROFILE
+	lv_obj_del(move_page.hard_home);
+	lv_obj_del(move_page.label_hard_home);
+#endif
+#ifndef FALCON1_XY_PROFILE
 	lv_obj_del(move_page.z_clear);
 	lv_obj_del(move_page.knife);
+#endif
 	lv_obj_del(move_page.next);
 
 	lv_obj_del(move_page.label_xy_clear);
+#ifndef FALCON1_XY_PROFILE
 	lv_obj_del(move_page.label_z_clear);
 	lv_obj_del(move_page.label_knife);
+#endif
 	lv_obj_del(move_page.label_next);
 
 	// lv_obj_del(move_page.label_xpos);
@@ -446,6 +463,14 @@ static void disp_down_set(lv_obj_t* obj, lv_event_t event) {
 
 static void disp_imgbtn_1(void) {
 
+#ifdef FALCON1_XY_PROFILE
+	// Same buttons as on the file page. "Position" sets the work zero, so there is no "XY Clear".
+	move_page.hard_home = lv_imgbtn_creat_mks(mks_global.mks_src_1, move_page.hard_home, &png_hhome_pre, &png_hhome_pre, LV_ALIGN_IN_TOP_LEFT, 200, 5, event_handler_hhome);
+	move_page.position = lv_imgbtn_creat_mks(mks_global.mks_src_1, move_page.position, &png_position_pre, &png_position, LV_ALIGN_IN_TOP_LEFT, 290, 5, set_xyz_pos);
+
+	move_page.label_hard_home = label_for_imgbtn_name(mks_global.mks_src_1, move_page.label_hard_home, move_page.hard_home, 0, 0, "HHome");
+	move_page.label_position = label_for_imgbtn_name(mks_global.mks_src_1, move_page.label_position, move_page.position, 0, 0, "Set Zero");
+#else
 	move_page.xy_clear = lv_imgbtn_creat_mks(mks_global.mks_src_1, move_page.xy_clear, &png_xyclear_pre, &png_xyclear, LV_ALIGN_IN_TOP_LEFT, 170, 5, set_xy_pos);
 	move_page.z_clear = lv_imgbtn_creat_mks(mks_global.mks_src_1, move_page.z_clear, &png_zclear_pre, &png_zclear, LV_ALIGN_IN_TOP_LEFT, 240, 5, set_z_pos);
 	move_page.knife = lv_imgbtn_creat_mks(mks_global.mks_src_1, move_page.knife, &png_knife_pre, &png_knife, LV_ALIGN_IN_TOP_LEFT, 310, 5, event_handler);
@@ -455,6 +480,7 @@ static void disp_imgbtn_1(void) {
 	move_page.label_z_clear = label_for_imgbtn_name(mks_global.mks_src_1, move_page.label_z_clear, move_page.z_clear, 0, 0, "Z Clear");
 	move_page.label_knife = label_for_imgbtn_name(mks_global.mks_src_1, move_page.label_knife, move_page.knife, 0, 0, "Knife");
 	move_page.label_next = label_for_imgbtn_name(mks_global.mks_src_1, move_page.label_next, move_page.next, 0, 0, "Next");
+#endif
 }
 
 static void disp_imgbtn_2(void) {
@@ -486,16 +512,20 @@ void move_pos_update(void) {
 	
 	sprintf(xpos_str, "X:%.1f", print_position[0]);
     sprintf(ypos_str, "Y:%.1f", print_position[1]);
+#ifndef FALCON1_XY_PROFILE
     sprintf(zpos_str, "Z:%.1f", print_position[2]);
+#endif
 
-	if( (move_page.label_xpos != NULL) && 
-		(move_page.label_ypos != NULL) &&
-		(move_page.label_zpos != NULL)
+	if (move_page.label_xpos != NULL && move_page.label_ypos != NULL
+#ifndef FALCON1_XY_PROFILE
+		&& move_page.label_zpos != NULL
+#endif
 	) {
-
 		lv_label_set_static_text(move_page.label_xpos, xpos_str);
 		lv_label_set_static_text(move_page.label_ypos, ypos_str);
+#ifndef FALCON1_XY_PROFILE
 		lv_label_set_static_text(move_page.label_zpos, zpos_str);
+#endif
 	}
 }
 
@@ -519,7 +549,9 @@ static void disp_btn(void) {
 	move_page.btn_len = mks_lv_btn_set_for_aglin_screen(mks_global.mks_src_3, move_page.btn_len, 110, 52, LV_ALIGN_IN_TOP_LEFT, 10, 10, event_handler);
 	move_page.btn_speed = mks_lv_btn_set_for_aglin_screen(mks_global.mks_src_3, move_page.btn_speed, 110, 52, LV_ALIGN_IN_TOP_LEFT, 10, 74, event_handler);
 	
+#ifndef FALCON1_XY_PROFILE
 	move_page.btn_spindle = mks_lv_btn_set_for_aglin_screen(mks_global.mks_src_3, move_page.btn_speed, 110, 52, LV_ALIGN_IN_TOP_LEFT, 10, 138, event_handler);
+#endif
 
 	lv_btn_set_style(move_page.btn_len, LV_BTN_STYLE_REL, &move_page.btn_color);
 	lv_btn_set_style(move_page.btn_len, LV_BTN_STYLE_PR, &move_page.btn_color_press);
@@ -527,6 +559,7 @@ static void disp_btn(void) {
 	lv_btn_set_style(move_page.btn_speed, LV_BTN_STYLE_REL, &move_page.btn_color);
 	lv_btn_set_style(move_page.btn_speed,LV_BTN_STYLE_PR,&move_page.btn_color_press);
 
+#ifndef FALCON1_XY_PROFILE
 	if(mks_grbl.cnc_pwr == GRBL_CNC_OFF) {
 		lv_btn_set_style(move_page.btn_spindle, LV_BTN_STYLE_REL, &move_page.btn_color);
 		lv_btn_set_style(move_page.btn_spindle, LV_BTN_STYLE_PR,&move_page.btn_color);
@@ -534,6 +567,7 @@ static void disp_btn(void) {
 		lv_btn_set_style(move_page.btn_spindle, LV_BTN_STYLE_REL, &move_page.btn_color_press);
 		lv_btn_set_style(move_page.btn_spindle, LV_BTN_STYLE_PR,&move_page.btn_color_press);
 	}
+#endif
 }
 
 static void disp_label(void) {
@@ -542,7 +576,9 @@ static void disp_label(void) {
 
 	move_page.label_xpos = label_for_text(mks_global.mks_src_1, move_page.label_xpos, NULL, 93, 5, LV_ALIGN_IN_TOP_LEFT,  	"X:0");
 	move_page.label_ypos = label_for_text(mks_global.mks_src_1, move_page.label_ypos, NULL, 93, 36, LV_ALIGN_IN_TOP_LEFT,	"Y:0");
+#ifndef FALCON1_XY_PROFILE
 	move_page.label_zpos = label_for_text(mks_global.mks_src_1, move_page.label_zpos, NULL, 93, 66, LV_ALIGN_IN_TOP_LEFT,  	"Z:0");
+#endif
 
 	if(mks_grbl.move_dis == M_0_1_MM) {
 		move_page.label_len = mks_lvgl_long_sroll_label_with_wight_set_center(move_page.btn_len, move_page.label_len, 0, 0, "0.1mm", 50);
@@ -560,7 +596,9 @@ static void disp_label(void) {
 		move_page.label_speed = mks_lvgl_long_sroll_label_with_wight_set_center(move_page.btn_speed, move_page.label_speed, 0, 0, "High Speed", 100);
 	}	
 	
+#ifndef FALCON1_XY_PROFILE
 	move_page.label_spindle = mks_lvgl_long_sroll_label_with_wight_set_center(move_page.btn_spindle, move_page.label_spindle, 0, 0, "Spindle",100);
+#endif
 }
 
 void set_click_status(bool status) {
@@ -599,67 +637,32 @@ void hard_home_check(void) {
 			
 		break;
 
+		// The $H command is only queued, so wait for the controller to report the result.
 		case HOMING_START:
-			if(sys.state == State::Homing) 		ui_move_ctrl.hard_homing_status = HOMING_RUNNING;
-			else if(sys.state == State::Idle)	ui_move_ctrl.hard_homing_status = HOMING_SUCCEED;
-			else if(sys.state == State::Alarm)	ui_move_ctrl.hard_homing_status = HOMING_FAIL;
-			else								ui_move_ctrl.hard_homing_status = HOMING_FAIL;
-		break;
-
 		case HOMING_RUNNING:
-			if(sys.state == State::Idle) 		ui_move_ctrl.hard_homing_status = HOMING_SUCCEED;
-			else if(sys.state == State::Alarm)	ui_move_ctrl.hard_homing_status = HOMING_FAIL;
-			else if(sys.state == State::Homing)	ui_move_ctrl.hard_homing_status = HOMING_RUNNING;
-			else 								ui_move_ctrl.hard_homing_status = HOMING_FAIL;
+			if (sys_reset_count != ui_move_ctrl.reset_count) {
+				ui_move_ctrl.hard_homing_status = HOMING_FAIL;
+			} else if (sys_homing_count != ui_move_ctrl.homing_count) {
+				ui_move_ctrl.hard_homing_status = HOMING_SUCCEED;
+			} else if (sys.state == State::Homing) {
+				ui_move_ctrl.hard_homing_status = HOMING_RUNNING;
+			} else if (ui_move_ctrl.hard_homing_status == HOMING_START && millis() - ui_move_ctrl.request_ms > HOMING_START_TIMEOUT_MS) {
+				ui_move_ctrl.hard_homing_status = HOMING_FAIL;
+			}
 		break;
 
 		case HOMING_SUCCEED:
 			ui_move_ctrl.hard_homing_status = HOMING_NONE;
 			common_pupup_info_del();
+			common_popup_com_del();
 			mks_draw_common_popup_info_com("Info", "Homing succeed!", " ", event_henadle_pupup_com);
 		break;
 
 		case HOMING_FAIL:
 			ui_move_ctrl.hard_homing_status = HOMING_NONE;
 			common_pupup_info_del();
-			mks_draw_common_popup_info_com("Info", "Homing fail", "please unlock!", event_henadle_pupup_com);
-		break;
-	}
-}
-
-void soft_home_check(void) { 
-
-	switch(ui_move_ctrl.soft_homing_status) {
-
-		case HOMING_NONE:
-
-		break;
-
-		case HOMING_START:
-			if(sys.state == State::Jog) 		ui_move_ctrl.soft_homing_status = HOMING_RUNNING;
-			else if(sys.state == State::Idle)	ui_move_ctrl.soft_homing_status = HOMING_SUCCEED;
-			else if(sys.state == State::Alarm)	ui_move_ctrl.soft_homing_status = HOMING_FAIL;
-			else 								ui_move_ctrl.soft_homing_status = HOMING_FAIL;
-		break;
-
-		case HOMING_RUNNING:
-			if(sys.state == State::Idle)		ui_move_ctrl.soft_homing_status = HOMING_SUCCEED;
-			else if(sys.state == State::Alarm)	ui_move_ctrl.soft_homing_status = HOMING_FAIL;
-			else if(sys.state == State::Jog)	ui_move_ctrl.soft_homing_status = HOMING_RUNNING;
-			else 								ui_move_ctrl.soft_homing_status = HOMING_FAIL;
-		break;
-
-		case HOMING_SUCCEED:
-			ui_move_ctrl.soft_homing_status = HOMING_NONE;
-			common_pupup_info_del();
-			mks_draw_common_popup_info_com("Info", "Homing succeed!", " ", event_henadle_pupup_com);
-		break;
-
-		case HOMING_FAIL:
-			// lv_obj_del(move_popup_scr);
-			ui_move_ctrl.soft_homing_status = HOMING_NONE;
-			common_pupup_info_del();
-			mks_draw_common_popup_info_com("Info", "Homing fail", " ", event_henadle_pupup_com);
+			common_popup_com_del();
+			mks_draw_common_popup_info_com("Warning", "Homing failed", "Check machine", event_henadle_pupup_com);
 		break;
 	}
 }

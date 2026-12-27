@@ -716,6 +716,11 @@ char persen_dis_str[10];
 
 char feed_rate_dis_str[20];
 char spindle_speed_dis_str[20];
+#ifdef FALCON1_XY_PROFILE
+static const char* const spindle_override_format = "Laser override:%d%%";
+#else
+static const char* const spindle_override_format = "Spindle speed: %d%%";
+#endif
 char rapid_dis_str[20];
 enum {
     ID_SP_FEED_RATE,
@@ -835,7 +840,7 @@ static void sp_add_dec(uint8_t num, uint8_t step, bool dir) {
             print_setting.cur_spindle_pwr = SpindleSpeedOverride::Min;
         }   
 
-        sprintf(spindle_speed_dis_str, "Spindle speed: %d%%", print_setting.cur_spindle_pwr);
+        snprintf(spindle_speed_dis_str, sizeof(spindle_speed_dis_str), spindle_override_format, print_setting.cur_spindle_pwr);
         lv_label_set_text(label_spindle_speed, spindle_speed_dis_str);
     }
     else if(num == 1) {
@@ -970,7 +975,7 @@ void draw_adj_popup(void) {
     
     
     sprintf(feed_rate_dis_str, "Feed rate: %d%%",  print_setting.cur_spindle_speed);
-    sprintf(spindle_speed_dis_str, "Spindle speed: %d%%", print_setting.cur_spindle_pwr);
+    snprintf(spindle_speed_dis_str, sizeof(spindle_speed_dis_str), spindle_override_format, print_setting.cur_spindle_pwr);
     sprintf(rapid_dis_str, "Rapid speed: %d%%", print_setting.cur_spindle_rapid);
     
     label_feed_rate = label_for_text(print_src.print_pwr_speed_src, label_feed_rate, print_src.print_imgbtn_speed, 10, 0, LV_ALIGN_IN_LEFT_MID,  feed_rate_dis_str);

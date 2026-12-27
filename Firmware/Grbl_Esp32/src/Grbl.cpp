@@ -113,6 +113,8 @@ void reset_mc_config(void) {
     sys_rt_s_override                    = SpindleSpeedOverride::Default;
 
     client_reset_read_buffer(CLIENT_ALL);
+    // Queued touchscreen commands must not run after a reset.
+    client_reset_input_queue();
 }
 
 void _mc_task_init(void) {

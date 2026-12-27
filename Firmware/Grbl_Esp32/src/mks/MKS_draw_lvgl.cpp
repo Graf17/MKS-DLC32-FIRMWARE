@@ -9,6 +9,15 @@ COMMON_POPUP_T com_p_info;
 COMMON_POPUP_T com_p_info_com;
 COMMON_POPUP_T cavre_pupop;
 
+// Screen changes delete popups without calling the *_del() functions.
+static void event_popup_deleted(lv_obj_t* obj, lv_event_t event) {
+    if (event != LV_EVENT_DELETE) return;
+    if (obj == com_p1.com_popup_src) com_p1.mux = false;
+    else if (obj == com_p_info.com_popup_src) com_p_info.mux = false;
+    else if (obj == com_p_info_com.com_popup_src) com_p_info_com.mux = false;
+    else if (obj == cavre_pupop.com_popup_src) cavre_pupop.mux = false;
+}
+
 LV_IMG_DECLARE(add);  // 加
 LV_IMG_DECLARE(confirm);  // 确认
 LV_IMG_DECLARE(s_return);  // 确认
@@ -442,6 +451,7 @@ void mks_draw_common_popup(char *title, char *line1, char *line2, lv_event_cb_t 
 
     if(com_p1.mux == true) return;
     com_p1.com_popup_src = lv_obj_create(mks_global.mks_src, NULL);
+    lv_obj_set_event_cb(com_p1.com_popup_src, event_popup_deleted);
 
 	lv_obj_set_size(com_p1.com_popup_src ,350, 200);
 	lv_obj_set_pos(com_p1.com_popup_src, 80,50);
@@ -483,6 +493,7 @@ void mks_draw_common_pupup_info(char *title,char *line1, char *line2) {
     
     if(com_p_info.mux == true) return;
     com_p_info.com_popup_src = lv_obj_create(mks_global.mks_src, NULL);
+    lv_obj_set_event_cb(com_p_info.com_popup_src, event_popup_deleted);
 
 	lv_obj_set_size(com_p_info.com_popup_src ,350, 200);
 	lv_obj_set_pos(com_p_info.com_popup_src, 80,50);
@@ -504,6 +515,7 @@ void mks_draw_common_popup_info_com(char *title, char *line1, char *line2, lv_ev
 
     if(com_p_info_com.mux == true) return;
     com_p_info_com.com_popup_src = lv_obj_create(mks_global.mks_src, NULL);
+    lv_obj_set_event_cb(com_p_info_com.com_popup_src, event_popup_deleted);
 
 	lv_obj_set_size(com_p_info_com.com_popup_src ,350, 200);
 	lv_obj_set_pos(com_p_info_com.com_popup_src, 80,50);
@@ -569,6 +581,7 @@ void mks_draw_cavre_popup(char *fn, lv_event_cb_t event_cb_yes, lv_event_cb_t ev
     if(cavre_pupop.mux == true) return;
 	mks_grbl.carve_times = 1;
     cavre_pupop.com_popup_src = lv_obj_create(mks_global.mks_src, NULL);
+    lv_obj_set_event_cb(cavre_pupop.com_popup_src, event_popup_deleted);
 
 	lv_obj_set_size(cavre_pupop.com_popup_src ,350, 200);
 	lv_obj_set_pos(cavre_pupop.com_popup_src, 80,50);
@@ -633,6 +646,7 @@ void mks_draw_cavre_popup(char *fn, lv_event_cb_t event_cb_yes, lv_event_cb_t ev
 }
 
 void common_pupup_info_del(void) { 
+    if (!com_p_info.mux) return;
     lv_obj_del(com_p_info.com_popup_src);
     com_p_info.mux = false;
 }
@@ -643,16 +657,19 @@ void common_popup_del(void) {
 }
 
 void common_popup_com_del(void) { 
+    if (!com_p_info_com.mux) return;
     lv_obj_del(com_p_info_com.com_popup_src);
     com_p_info_com.mux = false;
 }
 
 void global_popup_del(void) { 
+    if (!com_p1.mux) return;
     lv_obj_del(com_p1.com_popup_src);
     com_p1.mux = false;
 }
 
 void cavre_popup_del(void) { 
+    if (!cavre_pupop.mux) return;
     lv_obj_del(cavre_pupop.com_popup_src);
     cavre_pupop.mux = false;
 }

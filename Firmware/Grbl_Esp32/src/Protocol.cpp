@@ -143,12 +143,22 @@ void protocol_main_loop() {
     // Primary loop! Upon a system abort, this exits back to main() to reset the system.
     // This is also where Grbl idles while waiting for something to do.
     // ---------------------------------------------------------------------------------
-    MKS_GRBL_CMD_SEND("$x\n");   // 主动解锁
-
     if(first_restart == true) {
       MKS_GRBL_CMD_SEND(re_cmd);  
       first_restart = false; 
     }
+#ifdef FALCON1_XY_PROFILE
+    else {
+        // Home once after power-on. This runs after the start-up reset above, which would discard it.
+        static bool boot_homing = true;
+        if (boot_homing) {
+            boot_homing = false;
+            if (sys.state == State::Alarm && homing_enable->get() && hard_limits->get() && !mks_grbl.is_test_mode) {
+                MKS_GRBL_CMD_SEND("$H\n");
+            }
+        }
+    }
+#endif
     
     int c;
     bool is_need_next = false;

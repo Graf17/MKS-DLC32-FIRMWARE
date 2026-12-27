@@ -74,6 +74,12 @@ typedef struct {
 
     bool            is_use_same_file = false;
 
+    const char*     error;          // set by the frame task, handled by the display task
+    uint32_t        reset_count;    // sys_reset_count when the preview started
+    bool            bounds_ready;   // bounds and coordinate system are known
+    int             coord_select;
+    bool            returning;      // moving back to the origin after confirm or cancel
+
 }FRAME_CRTL_T;
 extern FRAME_CRTL_T frame_ctrl;
 
@@ -83,6 +89,7 @@ void mks_draw_frame(void);
 void mks_run_frame(char *parameter);
 void mks_frame_init(void);
 void mks_frame_cycle_finished(void);
+bool mks_frame_abort_if_needed(void);
 bool mks_get_frame_status(void);
 void frame_finsh_popup(void);
 void frame_run(void);

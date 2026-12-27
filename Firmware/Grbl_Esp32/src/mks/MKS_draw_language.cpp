@@ -4,53 +4,51 @@ mc_lg_muilt_t mc_language;
 LANGUAGE_PAGE_T language_page;
 
 void mc_language_init(void) {
-
-	if(mks_grbl.language = SimpleChinese) {
-
-		 
-	}
-	else if(mks_grbl.language = English) {
-		mc_language.back = BACK_EN;
-		mc_language.yes = YES_EN;
-		mc_language.no = NO_EN;
+	// English is the only implemented display translation.
+	mc_language.back = BACK_EN;
+	mc_language.yes = YES_EN;
+	mc_language.no = NO_EN;
 		
-		mc_language.control = CONTROL_EN;
-		mc_language.sculpture = SCULPTURE_EN;
-		mc_language.tool = TOOL_EN;
-		mc_language.Mpos = MPOS_EN;
-		mc_language.Wpos = WPOS_EN;
-		mc_language.wifi_connect = WIFI_CONNECT_EN;
-		mc_language.wifi_disconnect = WIFI_DISCONNECT_EN;
+	mc_language.control = CONTROL_EN;
+	mc_language.sculpture = SCULPTURE_EN;
+	mc_language.tool = TOOL_EN;
+	mc_language.Mpos = MPOS_EN;
+	mc_language.Wpos = WPOS_EN;
+	mc_language.wifi_connect = WIFI_CONNECT_EN;
+	mc_language.wifi_disconnect = WIFI_DISCONNECT_EN;
 		
-		mc_language.xy_clear = XY_CLEAR_EN;
-		mc_language.z_clear = Z_CLEAR_EN;
-		mc_language.knife = KNIFE_EN;
-		mc_language.next = NEXT_EN;
-		mc_language.up = UP_EN;
-		mc_language.cooling = COOLING_EN;
-		mc_language.position = POSITION_EN;
-		mc_language.speed_high = SPEED_HIGH_EN;
-		mc_language.speed_mid = SPEED_MID_EN; 
-		mc_language.speed_low = SPEED_LOW_EN;
-		mc_language.spindle = SPINDLE_EN;
-		mc_language.carve = CARVE_EN;
+	mc_language.xy_clear = XY_CLEAR_EN;
+	mc_language.z_clear = Z_CLEAR_EN;
+	mc_language.knife = KNIFE_EN;
+	mc_language.next = NEXT_EN;
+	mc_language.up = UP_EN;
+	mc_language.cooling = COOLING_EN;
+	mc_language.position = POSITION_EN;
+	mc_language.speed_high = SPEED_HIGH_EN;
+	mc_language.speed_mid = SPEED_MID_EN;
+	mc_language.speed_low = SPEED_LOW_EN;
+	mc_language.spindle = SPINDLE_EN;
+	mc_language.carve = CARVE_EN;
 
-		mc_language.dis_no_sd_card = DIS_NO_SDCARD_EN;
+	mc_language.dis_no_sd_card = DIS_NO_SDCARD_EN;
 		
-		mc_language.hold = HOLD_EN;
-		mc_language.cycle = CYCLE_EN;
-		mc_language.stop = STOP_EN;
-		mc_language.adjust = ADJUST_EN;
+	mc_language.hold = HOLD_EN;
+	mc_language.cycle = CYCLE_EN;
+	mc_language.stop = STOP_EN;
+	mc_language.adjust = ADJUST_EN;
+	mc_language.spindle_speed = SPINDLE_SPPED_EN;
+	mc_language.feed_rate = FEED_RATE_EN;
+	mc_language.rapid_speed = RAPID_SPEED_EN;
+	mc_language.carve_times = CARVE_TIMES_EN;
 
-		mc_language.dis_stop_print = DIS_STOP_CARVE_EN;
-		mc_language.dis_homing = DIS_HOMEING_EN;
-		mc_language.dis_no_hard_homing = DIS_NO_HARD_HOME_EN;
-		mc_language.dis_homing_succeed = DIS_HOME_SUCCEED_EN;
-		mc_language.dis_homing_fail = DIS_HOME_FAIL_EN;
-		mc_language.dis_probe_set = DIS_PROBE_SET;
-		mc_language.dis_probe_succeed = DIS_PROBE_SECCEED_EN;
-		mc_language.dis_probe_fail = DIS_PROBE_FAIL_EN;
-	}
+	mc_language.dis_stop_print = DIS_STOP_CARVE_EN;
+	mc_language.dis_homing = DIS_HOMEING_EN;
+	mc_language.dis_no_hard_homing = DIS_NO_HARD_HOME_EN;
+	mc_language.dis_homing_succeed = DIS_HOME_SUCCEED_EN;
+	mc_language.dis_homing_fail = DIS_HOME_FAIL_EN;
+	mc_language.dis_probe_set = DIS_PROBE_SET;
+	mc_language.dis_probe_succeed = DIS_PROBE_SECCEED_EN;
+	mc_language.dis_probe_fail = DIS_PROBE_FAIL_EN;
 }
 
 

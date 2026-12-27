@@ -246,6 +246,7 @@ Error home(int cycle) {
     if (!sys.abort) {             // Execute startup scripts after successful homing.
         sys.state = State::Idle;  // Set to IDLE when complete.
         st_go_idle();             // Set steppers to the settings idle state before returning.
+        sys_homing_count++;
         if (cycle == HOMING_CYCLE_ALL) {
             char line[128];
             system_execute_startup(line);

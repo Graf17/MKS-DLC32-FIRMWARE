@@ -34,8 +34,9 @@ namespace Spindles {
         Laser& operator=(const Laser&) = delete;
         Laser& operator=(Laser&&) = delete;
 
-        bool inLaserMode() override;
-        void config_message() override;
+        bool     inLaserMode() override;
+        uint32_t set_rpm(uint32_t rpm) override;
+        void     config_message() override;
         void get_pins_and_settings() override;
         void deinit() override;
 

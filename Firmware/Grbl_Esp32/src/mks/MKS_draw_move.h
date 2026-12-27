@@ -43,6 +43,8 @@ typedef struct {
     lv_obj_t* position;
     lv_obj_t* next;
     lv_obj_t* up;
+    lv_obj_t* hard_home;
+    lv_obj_t* label_hard_home;
 
     lv_obj_t* x_n;			//+
     lv_obj_t* x_p;			//-
@@ -100,8 +102,10 @@ typedef enum {
 typedef struct{
 
     MKS_HOMING_T hard_homing_status;        // 硬限位回零配置
-    MKS_HOMING_T soft_homing_status;        // 软限位回零配置
     uint8_t      limit_dis_delay_count=0;     // 类似于消抖
+    uint32_t     homing_count;                // sys_homing_count when homing was requested
+    uint32_t     reset_count;                 // sys_reset_count when homing was requested
+    uint32_t     request_ms;
     
 }MKS_MOVE_CTRL_T;
 
@@ -132,7 +136,8 @@ void mks_clear_move(void);
 void draw_pos_popup(const char *text);
 void draw_pos_popup_1(const char *text);
 void hard_home_check(void);
-void soft_home_check(void);
+void request_hard_home(void);
+bool mks_homing_pending(void);
 void draw_pos_popup_2(const char *text);
 bool mks_get_motor_status(void);
 void set_click_status(bool status);

@@ -37,6 +37,8 @@ volatile bool sys_rt_exec_debug;
 volatile Percent sys_rt_f_override;  // Global realtime executor feedrate override percentage
 volatile Percent sys_rt_r_override;  // Global realtime executor rapid override percentage
 volatile Percent sys_rt_s_override;  // Global realtime executor spindle override percentage
+volatile uint32_t sys_reset_count  = 0;
+volatile uint32_t sys_homing_count = 0;
 
 UserOutput::AnalogOutput*  myAnalogOutputs[MaxUserDigitalPin];
 UserOutput::DigitalOutput* myDigitalOutputs[MaxUserDigitalPin];

@@ -90,6 +90,11 @@ static void mks_page_data_updata(void) {
 
         if((count_updata == 20) || (count_updata > 20) ) {        // 20*5=100ms
             if(SD_ready_next == false) ready_data_updata();
+#ifdef FALCON1_XY_PROFILE
+            // Shown during the homing after power-on; does nothing while no popup is open.
+            if (sys.state == State::Homing) mks_draw_common_pupup_info((char*)"Info", (char*)"Homing...", (char*)" ");
+            else common_pupup_info_del();
+#endif
             count_updata = 0;
         }
     }
@@ -105,6 +110,7 @@ static void mks_page_data_updata(void) {
     }
     else if(mks_ui_page.mks_ui_page == MKS_UI_inFile) { // 雕刻界面更新数据
 
+        hard_home_check();
         if((count_updata == 200) || (count_updata > 200) ) { // 200*5=1000ms = 1s
             move_pos_update();
             probe_check();
@@ -114,7 +120,6 @@ static void mks_page_data_updata(void) {
 
         if((count_updata == 20) || (count_updata > 20) ) { // 20*5=100ms = 1s
             hard_home_check();
-            soft_home_check();
             move_pos_update();
             probe_check();
             count_updata = 0;
@@ -122,7 +127,7 @@ static void mks_page_data_updata(void) {
     }
     else if(mks_ui_page.mks_ui_page == MKS_UI_Frame) { 
         
-        if((count_updata == 100) || (count_updata > 100) ) { // 100*5=100ms = 1s
+        if(!mks_frame_abort_if_needed() && (count_updata >= 100)) { // 100*5=100ms = 1s
             if(frame_ctrl.is_begin_run == true) {
                     if(mks_get_frame_status() == true) {
 

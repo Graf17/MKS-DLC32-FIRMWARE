@@ -227,6 +227,16 @@ void client_reset_read_buffer(uint8_t client) {
     }
 }
 
+void client_reset_input_queue() {
+    vTaskEnterCritical(&myMutex);
+    WebUI::inputBuffer.begin();
+    vTaskExitCritical(&myMutex);
+}
+
+bool client_input_pending() {
+    return WebUI::inputBuffer.available() || client_buffer[CLIENT_INPUT].available();
+}
+
 // Fetches the first byte in the client read buffer. Called by protocol loop.
 int client_read(uint8_t client) {
     vTaskEnterCritical(&myMutex);
