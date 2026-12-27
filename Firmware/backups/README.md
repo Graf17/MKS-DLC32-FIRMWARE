@@ -37,3 +37,11 @@ creating this backup.
 
 The image is retained for recovery and identification. Consult the original
 Makerbase release and its applicable license terms before redistributing it.
+
+## GRBL settings backup
+
+[`creality-falcon1-mks-dlc32-settings.txt`](creality-falcon1-mks-dlc32-settings.txt)
+contains the settings reported by a Creality Falcon 1 with an MKS DLC32 V2.1
+controller running `V2.30 (8M.H35.20231206)`. They were captured on
+2026-12-27 before installing the repository firmware. Verify setting
+compatibility before restoring them to a different firmware version.
