@@ -160,9 +160,6 @@ namespace WebUI {
 #    ifdef ENABLE_OTA
         ArduinoOTA.handle();
 #    endif
-#    ifdef ENABLE_HTTP
-        web_server.handle();
-#    endif
 #    ifdef ENABLE_TELNET
         telnet_server.handle();
 #    endif

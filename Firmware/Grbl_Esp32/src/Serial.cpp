@@ -192,7 +192,9 @@ void clientCheckTask(void* pvParameters) {
                     if (data == '\r' || data == '\n') {
                         grbl_sendf(client, "error %d\r\n", Error::AnotherInterfaceBusy);
                         grbl_msg_sendf(client, MsgLevel::Info, "SD card job running");
-                        if(sys.state == State::Idle) {
+                        // Recover a stuck busy state, but never while a file is open: an SD job
+                        // is briefly idle between moves and would lose its file.
+                        if(sys.state == State::Idle && !myFile) {
                             set_sd_state(SDState::Idle);
                         }
                     }
@@ -206,9 +208,6 @@ void clientCheckTask(void* pvParameters) {
 #endif
 #ifdef ENABLE_BLUETOOTH
         WebUI::bt_config.handle();
-#endif
-#if defined(ENABLE_WIFI) && defined(ENABLE_HTTP) && defined(ENABLE_SERIAL2SOCKET_IN)
-        WebUI::Serial2Socket.handle_flush();
 #endif
         vTaskDelay(1 / portTICK_RATE_MS);  // Yield to other tasks
 

@@ -30,6 +30,7 @@
 namespace WebUI {
     Serial_2_Socket Serial2Socket;
     static portMUX_TYPE socket_rx_mux = portMUX_INITIALIZER_UNLOCKED;
+    static portMUX_TYPE socket_tx_mux = portMUX_INITIALIZER_UNLOCKED;
 
     Serial_2_Socket::Serial_2_Socket() {
         _web_socket   = NULL;
@@ -88,49 +89,26 @@ namespace WebUI {
         return size;
     }
 
-    size_t Serial_2_Socket::write(uint8_t c) {
-        lockSocketServer();
-        if (!_web_socket) {
-            unlockSocketServer();
-            return 0;
-        }
-        write(&c, 1);
-        unlockSocketServer();
-        return 1;
-    }
+    size_t Serial_2_Socket::write(uint8_t c) { return write(&c, 1); }
 
+    // Called from the motion task, so it must never wait for the network: it only buffers.
+    // handle_flush() sends from the socket task. Output is dropped if the socket is stuck.
     size_t Serial_2_Socket::write(const uint8_t* buffer, size_t size) {
-        lockSocketServer();
         if ((buffer == NULL) || (!_web_socket)) {
-            if (buffer == NULL) {
-                log_i("[SOCKET]No buffer");
-            }
-            if (!_web_socket) {
-                log_i("[SOCKET]No socket");
-            }
-            unlockSocketServer();
             return 0;
         }
 
 #    if defined(ENABLE_SERIAL2SOCKET_OUT)
+        portENTER_CRITICAL(&socket_tx_mux);
         if (_TXbufferSize == 0) {
             _lastflush = millis();
         }
-
-        //send full line
-        if (_TXbufferSize + size > TXBUFFERSIZE) {
-            flush();
+        if (_TXbufferSize + size <= TXBUFFERSIZE) {
+            memcpy(_TXbuffer + _TXbufferSize, buffer, size);
+            _TXbufferSize += size;
         }
-
-        //need periodic check to force to flush in case of no end
-        for (int i = 0; i < size; i++) {
-            _TXbuffer[_TXbufferSize] = buffer[i];
-            _TXbufferSize++;
-        }
-        log_i("[SOCKET]buffer size %d", _TXbufferSize);
-        handle_flush();
+        portEXIT_CRITICAL(&socket_tx_mux);
 #    endif
-        unlockSocketServer();
         return size;
     }
 
@@ -190,24 +168,22 @@ namespace WebUI {
     }
 
     void Serial_2_Socket::handle_flush() {
-        lockSocketServer();
-        if (_TXbufferSize > 0 && ((_TXbufferSize >= TXBUFFERSIZE) || ((millis() - _lastflush) > FLUSHTIMEOUT))) {
-            log_i("[SOCKET]need flush, buffer size %d", _TXbufferSize);
+        if (_TXbufferSize >= FLUSHSIZE || (_TXbufferSize > 0 && (millis() - _lastflush) > FLUSHTIMEOUT)) {
             flush();
         }
-        unlockSocketServer();
     }
+
     void Serial_2_Socket::flush(void) {
+        static uint8_t out[TXBUFFERSIZE];
         lockSocketServer();
-        if (_web_socket && _TXbufferSize > 0) {
-            log_i("[SOCKET]flush data, buffer size %d", _TXbufferSize);
-            _web_socket->broadcastBIN(_TXbuffer, _TXbufferSize);
-
-            //refresh timout
-            _lastflush = millis();
-
-            //reset buffer
-            _TXbufferSize = 0;
+        portENTER_CRITICAL(&socket_tx_mux);
+        size_t size = _TXbufferSize;
+        memcpy(out, _TXbuffer, size);
+        _TXbufferSize = 0;
+        _lastflush    = millis();
+        portEXIT_CRITICAL(&socket_tx_mux);
+        if (_web_socket && size > 0) {
+            _web_socket->broadcastBIN(out, size);
         }
         unlockSocketServer();
     }

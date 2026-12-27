@@ -31,6 +31,8 @@
 #    include <WiFi.h>
 #    include <FS.h>
 #    include <SPIFFS.h>
+#    include <algorithm>
+#    include <vector>
 #    ifdef ENABLE_SD_CARD
 #        include <SD.h>
 #        include "../SDCard.h"
@@ -88,6 +90,7 @@ namespace WebUI {
     static SemaphoreHandle_t httpServerMutex  = NULL;
     static SemaphoreHandle_t socketServerMutex = NULL;
     static TaskHandle_t      httpServerTaskHandle = NULL;
+    static TaskHandle_t      socketTaskHandle     = NULL;
     static bool              inHttpServerTask = false;
     static bool              httpServerEndPending = false;
     volatile bool     Web_Server::_setupdone     = false;
@@ -114,8 +117,38 @@ namespace WebUI {
         }
     }
 
+    // Looking up a missing file in SPIFFS scans the flash for about half a second and stalls
+    // both cores, which aborts homing. So the file names are cached. Every page load asks
+    // for files that usually do not exist, e.g. favicon.ico or preferences.json.
+    static std::vector<String> spiffsFiles;
+
+    static void refreshSpiffsFiles() {
+        spiffsFiles.clear();
+        File root = SPIFFS.open("/");
+        for (File file = root.openNextFile(); file; file = root.openNextFile()) {
+            spiffsFiles.push_back(file.name());
+        }
+    }
+
+    static bool spiffsHasFile(const String& path) {
+        return std::find(spiffsFiles.begin(), spiffsFiles.end(), path) != spiffsFiles.end();
+    }
+
     Web_Server::Web_Server() {}
     Web_Server::~Web_Server() { end(); }
+
+    // The WebSocket library busy-waits for incoming data (up to 2 s, e.g. while a page
+    // reconnects), so it runs on the other core than the motion task.
+    static void socketTask(void* parameter) {
+        (void)parameter;
+        for (;;) {
+            web_server.handle();
+#    ifdef ENABLE_SERIAL2SOCKET_IN
+            Serial2Socket.handle_flush();
+#    endif
+            vTaskDelay(2 / portTICK_RATE_MS);
+        }
+    }
 
     long Web_Server::get_client_ID() { return _id_connection; }
 
@@ -239,6 +272,7 @@ namespace WebUI {
         }
 #    endif
         grbl_send(CLIENT_ALL, "[MSG:HTTP Started]\r\n");
+        refreshSpiffsFiles();
         //start webserver
         _webserver->begin();
 #    ifdef ENABLE_MDNS
@@ -248,12 +282,18 @@ namespace WebUI {
         }
 #    endif
         _setupdone = true;
+        // Runs on the other core: on the motion core it starves motion planning while pages
+        // are served, which aborts homing and stalls running jobs.
         if (!httpServerTaskHandle &&
-            xTaskCreatePinnedToCore(httpTask, "webServerTask", 8192, NULL, 2, &httpServerTaskHandle, SUPPORT_TASK_CORE) != pdPASS) {
+            xTaskCreatePinnedToCore(httpTask, "webServerTask", 8192, NULL, 1, &httpServerTaskHandle, 0) != pdPASS) {
             httpServerTaskHandle = NULL;
             grbl_send(CLIENT_ALL, "[MSG:Cannot start web server task]\r\n");
             endInternal();
             no_error = false;
+        }
+        if (!socketTaskHandle && xTaskCreatePinnedToCore(socketTask, "webSocketTask", 8192, NULL, 1, &socketTaskHandle, 0) != pdPASS) {
+            socketTaskHandle = NULL;
+            grbl_send(CLIENT_ALL, "[MSG:Cannot start web socket task]\r\n");
         }
         xSemaphoreGiveRecursive(httpServerMutex);
         return no_error;
@@ -419,8 +459,8 @@ namespace WebUI {
             return;
         } else
 #    endif
-            if (SPIFFS.exists(pathWithGz) || SPIFFS.exists(path)) {
-            if (SPIFFS.exists(pathWithGz)) {
+            if (spiffsHasFile(pathWithGz) || spiffsHasFile(path)) {
+            if (spiffsHasFile(pathWithGz)) {
                 path = pathWithGz;
             }
             File file = SPIFFS.open(path, FILE_READ);
@@ -455,8 +495,8 @@ namespace WebUI {
             path        = "/404.htm";
             contentType = getContentType(path);
             pathWithGz  = path + ".gz";
-            if (SPIFFS.exists(pathWithGz) || SPIFFS.exists(path)) {
-                if (SPIFFS.exists(pathWithGz)) {
+            if (spiffsHasFile(pathWithGz) || spiffsHasFile(path)) {
+                if (spiffsHasFile(pathWithGz)) {
                     path = pathWithGz;
                 }
                 File file = SPIFFS.open(path, FILE_READ);
@@ -978,6 +1018,8 @@ namespace WebUI {
         path = "";
         _webserver->sendHeader("Cache-Control", "no-cache");
         _webserver->send(200, "application/json", jsonfile);
+        // Also reached after every upload, so the cached list follows all changes.
+        refreshSpiffsFiles();
     }
 
     //push error code and message to websocket
@@ -1004,7 +1046,7 @@ namespace WebUI {
             upload.status      = UPLOAD_FILE_ABORTED;
             errno              = ECONNABORTED;
             _webserver->client().stop();
-            delay(100);
+            // No delay here: this is reached for every remaining chunk of a failed upload.
         }
     }
 
@@ -1551,18 +1593,16 @@ namespace WebUI {
                         filename = path + upload.filename;
                     }
                     SDState state = get_sd_state(true);
-                    if ((state != SDState::Idle && state != SDState::BusyPrinting) ||
-                        sd_is_current_file(filename.c_str()) ||
-                        (state == SDState::BusyPrinting && SD.exists(filename))) {
+                    // No uploads while a job runs, from the SD card or streamed over USB or Wi-Fi.
+                    bool machine_moving = sys.state == State::Cycle || sys.state == State::Hold || sys.state == State::Homing;
+                    if (state != SDState::Idle || machine_moving || sd_is_current_file(filename.c_str())) {
                         _upload_status = UploadStatusType::FAILED;
                         grbl_send(CLIENT_ALL, "[MSG:Upload cancelled]\r\n");
                         pushError(ESP_ERROR_UPLOAD_CANCELLED, "Upload cancelled");
 
                     } else {
-                        uploadOwnsSD = state == SDState::Idle;
-                        if (uploadOwnsSD) {
-                            set_sd_state(SDState::BusyUploading);
-                        }
+                        uploadOwnsSD = true;  // the card was idle
+                        set_sd_state(SDState::BusyUploading);
                         sd_upload_active = true;
                         uploadActive = true;
                         String sizeargname = upload.filename + "S";
@@ -1618,7 +1658,8 @@ namespace WebUI {
                             grbl_send(CLIENT_ALL, "[MSG:Upload failed]\r\n");
                             pushError(ESP_ERROR_FILE_WRITE, "File write failed");
                         }
-                    } else {  //if error set flag UploadStatusType::FAILED
+                    } else if (_upload_status != UploadStatusType::FAILED) {
+                        // Report only once; the rest of a rejected upload is just discarded.
                         _upload_status = UploadStatusType::FAILED;
                         grbl_send(CLIENT_ALL, "[MSG:Upload failed]\r\n");
                         pushError(ESP_ERROR_FILE_WRITE, "File write failed");

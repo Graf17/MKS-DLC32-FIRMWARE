@@ -10,11 +10,12 @@ point and retries the saved STA connection every 60 seconds. Each retry is
 limited to 20 seconds. The access point stays available during retries and
 after STA reconnects.
 
-The HTTP server processes requests in its own FreeRTOS task, so SD-card uploads
-through the web interface do not block the controller's command-processing
-task. Uploads are staged in a temporary file and replace an existing target
-only after the transfer completes; while a job is running, uploads must use a
-new filename. The currently processed file cannot be replaced.
+The HTTP server and the WebSocket run on the processor core that does not prepare
+motion, and missing web files are answered from a cached file list without
+searching the flash. Otherwise loading the page aborts homing or stalls a
+running job. Uploads are staged in a temporary file and replace an
+existing target only after the transfer completes. Uploads are not possible
+while a job is running.
 
 The touchscreen XY home icon requests a move to the current work-coordinate
 zero; it does not perform limit-switch homing. Its confirmation only means the
@@ -44,10 +45,9 @@ touchscreen.
 - This language selection applies to the browser UI; the touchscreen falls
   back to English because other touchscreen translations are not implemented.
 - SD uploads are staged and only replace an existing target after the upload
-  completes. During a running job, use a new filename; the active file cannot
-  be replaced.
-- HTTP requests run in a separate FreeRTOS task so Web-UI uploads do not block
-  controller command processing.
+  completes. They are not possible while a job is running.
+- The HTTP server runs in its own FreeRTOS task, separate from controller command
+  processing.
 
 ### Wi-Fi
 
